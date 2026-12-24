@@ -1,16 +1,26 @@
 cmake_minimum_required(VERSION 3.24)
-project(VisualGDS LANGUAGES CXX)
+project(VisualGDS LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../third_party")
-list(APPEND CMAKE_PREFIX_PATH
-  "${THIRD_PARTY}/SDL3/SDL3-3.4.22/cmake"
-  "${THIRD_PARTY}/SDL3_image/SDL3_image-3.4.10/cmake"
+
+# SDL3 is built from the source copy in third_party and linked statically.
+# SDL3 3.4 already provides PNG loading/saving, so no SDL3_image dependency
+# is needed.
+set(SDL_SHARED OFF CACHE BOOL "Build SDL3 shared library" FORCE)
+set(SDL_STATIC ON CACHE BOOL "Build SDL3 static library" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build SDL3 test library" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "Build SDL3 tests" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "Build SDL3 examples" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "Install SDL3" FORCE)
+set(SDL_UNINSTALL OFF CACHE BOOL "Enable SDL3 uninstall target" FORCE)
+add_subdirectory(
+  "${THIRD_PARTY}/SDL3/SDL3-3.4.22"
+  "${CMAKE_BINARY_DIR}/third_party/SDL3"
+  EXCLUDE_FROM_ALL
 )
-find_package(SDL3 CONFIG REQUIRED)
-find_package(SDL3_image CONFIG REQUIRED)
 
 set(IMGUI_DIR "${THIRD_PARTY}/imgui")
 add_library(imgui STATIC
@@ -50,7 +60,7 @@ add_executable(VisualGDS
   src/ui_project.cpp
 )
 target_include_directories(VisualGDS PRIVATE src)
-target_link_libraries(VisualGDS PRIVATE imgui clipper2 SDL3::SDL3 SDL3_image::SDL3_image comdlg32 ws2_32 shell32)
+target_link_libraries(VisualGDS PRIVATE imgui clipper2 SDL3::SDL3 comdlg32 ws2_32 shell32)
 target_compile_definitions(VisualGDS PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   target_compile_options(VisualGDS PRIVATE /utf-8 /MP /W3 /Zi)
@@ -61,12 +71,6 @@ add_custom_command(TARGET VisualGDS POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/../assets/app"
     "$<TARGET_FILE_DIR:VisualGDS>/assets/app"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${THIRD_PARTY}/SDL3/SDL3-3.4.22/lib/x64/SDL3.dll"
-    "$<TARGET_FILE_DIR:VisualGDS>/SDL3.dll"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${THIRD_PARTY}/SDL3_image/SDL3_image-3.4.10/lib/x64/SDL3_image.dll"
-    "$<TARGET_FILE_DIR:VisualGDS>/SDL3_image.dll"
 )
 
 # Small developer test for the headless parts of the engine.
@@ -82,7 +86,7 @@ add_executable(VisualGDSCoreTest
   src/polygon_raster.cpp
 )
 target_include_directories(VisualGDSCoreTest PRIVATE src)
-target_link_libraries(VisualGDSCoreTest PRIVATE clipper2 SDL3::SDL3 SDL3_image::SDL3_image comdlg32)
+target_link_libraries(VisualGDSCoreTest PRIVATE clipper2 SDL3::SDL3 comdlg32)
 target_compile_definitions(VisualGDSCoreTest PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   target_compile_options(VisualGDSCoreTest PRIVATE /utf-8 /MP /W3)
@@ -94,7 +98,7 @@ add_executable(VisualGDSConvert
   src/gds_keyhole.cpp
 )
 target_include_directories(VisualGDSConvert PRIVATE src)
-target_link_libraries(VisualGDSConvert PRIVATE clipper2 SDL3::SDL3 SDL3_image::SDL3_image comdlg32)
+target_link_libraries(VisualGDSConvert PRIVATE clipper2 SDL3::SDL3 comdlg32)
 target_compile_definitions(VisualGDSConvert PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   target_compile_options(VisualGDSConvert PRIVATE /utf-8 /MP /W3)

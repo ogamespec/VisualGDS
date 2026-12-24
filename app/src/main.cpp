@@ -6,7 +6,6 @@
 #include "imgui_impl_sdlrenderer3.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -166,7 +165,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path exeDir = SDL_GetBasePath();
     App app;
     app.assetDir = findAssetDir(exeDir);
-    if (SDL_Surface* icon = IMG_Load((app.assetDir / "icon.png").string().c_str())) {
+    if (SDL_Surface* icon = SDL_LoadPNG((app.assetDir / "icon.png").string().c_str())) {
         SDL_SetWindowIcon(window, icon);
         SDL_DestroySurface(icon);
     }
@@ -324,8 +323,8 @@ int main(int argc, char** argv) {
                         std::error_code ec;
                         std::filesystem::create_directories(screenshotPath.parent_path(), ec);
                     }
-                    if (!IMG_SavePNG(surface, screenshotPath.string().c_str())) {
-                        std::fprintf(stderr, "IMG_SavePNG failed: %s\n", SDL_GetError());
+    if (!SDL_SavePNG(surface, screenshotPath.string().c_str())) {
+        std::fprintf(stderr, "SDL_SavePNG failed: %s\n", SDL_GetError());
                     }
                     SDL_DestroySurface(surface);
                 }

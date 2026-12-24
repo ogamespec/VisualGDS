@@ -2,8 +2,6 @@
 
 #include "gds_view.h"
 
-#include <SDL3_image/SDL_image.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
@@ -263,6 +261,14 @@ void loadFonts(ImGuiIO& io, FontSet& fonts) {
     if (defaultFont != fonts.regular.end()) io.FontDefault = defaultFont->second;
 }
 
+static SDL_Texture* loadPngTexture(SDL_Renderer* renderer, const std::string& path) {
+    SDL_Surface* surface = SDL_LoadPNG(path.c_str());
+    if (!surface) return nullptr;
+    SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_DestroySurface(surface);
+    return texture;
+}
+
 void ResourceCache::loadScene(int layout) {
     if (layout < 0 || layout > 2) return;
     SceneTextures& scene = scenes[layout];
@@ -272,7 +278,7 @@ void ResourceCache::loadScene(int layout) {
     const std::filesystem::path dir = assetDir / ("scene" + std::to_string(layout + 1));
     for (int i = 0; i < 7; ++i) {
         const auto path = dir / (std::string("layer-") + kLayers[i].key + ".png");
-        scene.layers[i] = IMG_LoadTexture(renderer, path.string().c_str());
+        scene.layers[i] = loadPngTexture(renderer, path.string());
         if (!scene.layers[i]) continue;
         float w = 0, h = 0;
         SDL_GetTextureSize(scene.layers[i], &w, &h);
@@ -281,7 +287,7 @@ void ResourceCache::loadScene(int layout) {
             scene.height = (int)h;
         }
     }
-    scene.preview = IMG_LoadTexture(renderer, (dir / "preview.png").string().c_str());
+    scene.preview = loadPngTexture(renderer, (dir / "preview.png").string());
     if (scene.preview) {
         float w = 0, h = 0;
         SDL_GetTextureSize(scene.preview, &w, &h);

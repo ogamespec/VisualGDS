@@ -20,8 +20,6 @@ if (Test-Path (Join-Path $build "VisualGDSConvert.exe")) {
 if (Test-Path (Join-Path $build "VisualGDSExtract.exe")) {
   Copy-Item -LiteralPath (Join-Path $build "VisualGDSExtract.exe") -Destination $dist
 }
-Copy-Item -LiteralPath (Join-Path $build "SDL3.dll") -Destination $dist
-Copy-Item -LiteralPath (Join-Path $build "SDL3_image.dll") -Destination $dist
 Copy-Item -LiteralPath (Join-Path $build "assets\app") -Destination (Join-Path $dist "assets") -Recurse
 $screens = Join-Path $root "app-screens"
 if (Test-Path $screens) {
@@ -30,7 +28,6 @@ if (Test-Path $screens) {
 
 $licenses = @(
   @("$third\SDL3\SDL3-3.4.22\LICENSE.txt", "SDL3.txt"),
-  @("$third\SDL3_image\SDL3_image-3.4.10\LICENSE.txt", "SDL3_image.txt"),
   @("$third\imgui\LICENSE.txt", "imgui.txt"),
   @("$third\clipper2\LICENSE", "clipper2.txt")
 )
@@ -39,10 +36,11 @@ foreach ($entry in $licenses) {
 }
 
 $readme = @"
-VisualGDS 0.6.2 — просмотр GDSII, конвертер PNG → GDSII и симулятор нетлиста
+VisualGDS 0.6.3 — просмотр GDSII, конвертер PNG → GDSII и симулятор нетлиста
 
 Запуск: VisualGDS.exe
-Платформа: Windows x64. Данные приложения создаются в папке data рядом с exe.
+Платформа: Windows x64. SDL3 и Dear ImGui встроены в exe статически.
+Данные приложения создаются в папке data рядом с exe.
 Интерфейс рассчитан на ноутбучные экраны: подписи увеличены, стандартные поля
 ImGui используют шрифт 13 px.
 
@@ -116,7 +114,7 @@ VDD/VSS и внешние порты по геометрии не назнача
 "@
 Set-Content -LiteralPath (Join-Path $dist "README.txt") -Value $readme -Encoding UTF8
 
-$zip = Join-Path $root "dist\VisualGDS-0.6.2-win64.zip"
+$zip = Join-Path $root "dist\VisualGDS-0.6.3-win64.zip"
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip -CompressionLevel Optimal
 Write-Host "Packaged $dist and $zip"

@@ -10,14 +10,27 @@ VisualGDS — просмотр GDSII, загрузка геометрии в о�
 
 - `app/` — исходный код приложения на C++ / SDL3 / Dear ImGui и `CMakeLists.txt`;
 - `assets/app/` — ресурсы приложения: слои, исходные маски для мастера, иконка;
-- `third_party/` — SDL3, SDL3_image, Dear ImGui и Clipper2;
+- `third_party/` — исходники SDL3, Dear ImGui и Clipper2;
 - `tools/` — сборка, упаковка и вспомогательные скрипты;
 - `converted/` — примеры GDS и результаты извлечения;
 - `app-screens/` — скриншоты работающего приложения.
 
 `build/` и `dist/` создаются скриптами и в репозиторий не входят.
 
+SDL3 и Dear ImGui собираются из исходников в `third_party` и линкуются
+статически; отдельные SDL DLL рядом с exe не нужны. PNG загружается и
+сохраняется средствами SDL3, поэтому SDL3_image не используется.
+
 ## Запуск приложения
+
+Для сборки из `cmd.exe` в корне репозитория:
+
+```bat
+build-windows.cmd
+```
+
+Скрипт собирает проект через Visual Studio 2026 и `tools\build_app.ps1`.
+Ниже — те же шаги напрямую через PowerShell.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build_app.ps1
@@ -239,7 +252,7 @@ SPICE; нет аналоговых напряжений, точных задер
 
 ### Конвертер PNG → GDSII
 
-Конвертер — нативная часть проекта: PNG читает SDL3_image, контуры
+Конвертер — нативная часть проекта: PNG читает SDL3, контуры
 нормализует Clipper2, GDSII пишется напрямую (база 1 нм). Он доступен из
 мастера приложения и из командной строки:
 
@@ -409,9 +422,10 @@ High-Z. Для точной проверки используйте имена/�
 
 ## Сборка
 
-Нужны Visual Studio с C++-инструментами, CMake и Ninja (они входят в
-Visual Studio). Зависимости уже лежат в `third_party`: SDL3 3.4.22,
-SDL3_image 3.4.10, Dear ImGui 1.91.9b и Clipper2 1.3.0.
+Нужны Visual Studio 2026 с C++-инструментами, CMake и Ninja (они входят в
+Visual Studio). Зависимости уже лежат в `third_party`: исходники SDL3 3.4.22,
+Dear ImGui 1.91.9b и Clipper2 1.3.0. SDL3 и Dear ImGui собираются как
+статические библиотеки и встраиваются в exe.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build_app.ps1

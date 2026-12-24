@@ -3,7 +3,6 @@
 #include "netlist_sim.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3_image/SDL_image.h>
 
 #include <cstdio>
 #include <filesystem>

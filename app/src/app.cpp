@@ -665,7 +665,7 @@ bool App::exportVCD(const std::filesystem::path& path) const {
     std::ofstream out(path, std::ios::binary);
     if (!out) return false;
     out << "$date\n\t" << currentClock() << " local time\n$end\n";
-    out << "$version\n\tVisualGDS 0.6.2\n$end\n";
+    out << "$version\n\tVisualGDS 0.6.3\n$end\n";
     out << "$timescale\n\t1 step\n$end\n";
     out << "$scope module visualgds $end\n";
     const std::string symbols = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz";

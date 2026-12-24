@@ -2,7 +2,6 @@
 #include "gds_keyhole.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3_image/SDL_image.h>
 
 #include "clipper2/clipper.h"
 
@@ -65,9 +64,9 @@ struct Raster {
 bool loadRaster(const std::filesystem::path& path, bool splitColors, const ConvertOptions& options,
                 Raster& out, std::string& error) {
     const std::string pathUtf8 = utf8Path(path);
-    SDL_Surface* raw = IMG_Load(pathUtf8.c_str());
+    SDL_Surface* raw = SDL_LoadPNG(pathUtf8.c_str());
     if (!raw) {
-        error = std::string("IMG_Load: ") + SDL_GetError();
+        error = std::string("SDL_LoadPNG: ") + SDL_GetError();
         return false;
     }
     SDL_Surface* image = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
@@ -581,7 +580,7 @@ std::vector<std::filesystem::path> pickPngFiles() {
 }
 
 bool inspectPng(const std::filesystem::path& path, PngInfo& info) {
-    SDL_Surface* raw = IMG_Load(utf8Path(path).c_str());
+    SDL_Surface* raw = SDL_LoadPNG(utf8Path(path).c_str());
     if (!raw) return false;
     SDL_Surface* image = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
     SDL_DestroySurface(raw);
