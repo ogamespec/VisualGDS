@@ -1,0 +1,53 @@
+# Build and packaging artifacts
+/build/
+/dist/
+/out/
+/data/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
+
+# Visual Studio / IDE state
+/.vs/
+/.vscode/
+/.idea/
+*.suo
+*.user
+*.userosscache
+*.VC.db
+*.VC.opendb
+*.sln.docstates
+*.vcxproj.user
+compile_commands.json
+.cache/
+
+# Compiler and debug output outside build/
+*.ilk
+*.exp
+*.obj
+*.o
+*.log
+*.tmp
+*.bak
+*.orig
+*~
+*.swp
+*.swo
+
+# Python helper caches
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local release archives at repository root
+/VisualGDS-*.zip

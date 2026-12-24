@@ -1,0 +1,350 @@
+#include "app.h"
+#include "ui_core.h"
+
+#include "imgui.h"
+#include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlrenderer3.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace {
+
+struct CommandLine {
+    std::string screenshot;
+    std::string modal;
+    std::string script;
+    std::string gdsPath;
+    std::string openGdsPath;
+    int layout = -1;
+    bool demo = false;
+    bool simulate = false;
+    int width = 1600;
+    int height = 1000;
+    bool visible = true;
+    bool keepConsole = false;
+};
+
+CommandLine parseArgs(int argc, char** argv) {
+    CommandLine options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--screenshot" && i + 1 < argc) options.screenshot = argv[++i];
+        else if (arg == "--modal" && i + 1 < argc) options.modal = argv[++i];
+        else if (arg == "--gds" && i + 1 < argc) options.gdsPath = argv[++i];
+        else if (arg == "--open-gds" && i + 1 < argc) options.openGdsPath = argv[++i];
+        else if (arg == "--demo") options.demo = true;
+        else if (arg == "--sim") options.simulate = true;
+        else if (arg == "--script" && i + 1 < argc) options.script = argv[++i];
+        else if (arg == "--layout" && i + 1 < argc) options.layout = std::atoi(argv[++i]);
+        else if (arg == "--console") options.keepConsole = true;
+        else if (arg == "--width" && i + 1 < argc) options.width = std::clamp(std::atoi(argv[++i]), 1200, 3840);
+        else if (arg == "--height" && i + 1 < argc) options.height = std::clamp(std::atoi(argv[++i]), 760, 2400);
+    }
+    if (!options.screenshot.empty()) options.visible = false;
+    return options;
+}
+
+std::filesystem::path findAssetDir(const std::filesystem::path& exeDir) {
+    const std::vector<std::filesystem::path> candidates = {
+        exeDir / "assets" / "app",
+        exeDir.parent_path() / "assets" / "app",
+        std::filesystem::current_path() / "assets" / "app",
+        std::filesystem::path("C:/Work/VisualGDS/assets/app"),
+    };
+    for (const auto& candidate : candidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(candidate / "scene1" / "layer-clk.png", ec)) return candidate;
+        if (std::filesystem::exists(candidate / "scene1" / "layer-diffusion.png", ec)) return candidate;
+    }
+    return exeDir / "assets" / "app";
+}
+
+ModalKind parseModal(const std::string& value) {
+    if (value == "settings") return ModalKind::Settings;
+    if (value == "wizard") return ModalKind::Wizard;
+    if (value == "agents") return ModalKind::Agents;
+    if (value == "scenario") return ModalKind::Scenario;
+    if (value == "netlist") return ModalKind::Netlist;
+    if (value == "mapping") return ModalKind::SimMapping;
+    return ModalKind::None;
+}
+
+struct ScriptEvent {
+    int frame = 0;
+    int type = 0; // 0 = move, 1 = button down, 2 = button up
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct UiScript {
+    std::vector<ScriptEvent> events;
+    int endFrame = 0;
+};
+
+UiScript parseUiScript(const std::string& source) {
+    UiScript script;
+    int cursor = 3;
+    size_t begin = 0;
+    while (begin <= source.size()) {
+        const size_t end = source.find(';', begin);
+        const std::string token = source.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        if (token.rfind("click:", 0) == 0) {
+            const size_t comma = token.find(',', 6);
+            if (comma != std::string::npos) {
+                const float x = (float)std::atof(token.substr(6, comma - 6).c_str());
+                const float y = (float)std::atof(token.substr(comma + 1).c_str());
+                script.events.push_back({cursor, 0, x, y});
+                script.events.push_back({cursor, 1, x, y});
+                script.events.push_back({cursor + 1, 2, x, y});
+                cursor += 3;
+            }
+        } else if (token.rfind("wait:", 0) == 0) {
+            cursor += std::max(1, std::atoi(token.substr(5).c_str()));
+        }
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    script.endFrame = cursor + 2;
+    return script;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const CommandLine options = parseArgs(argc, argv);
+    const UiScript uiScript = parseUiScript(options.script);
+
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
+    if (!options.visible) windowFlags |= SDL_WINDOW_HIDDEN;
+    SDL_Window* window = SDL_CreateWindow("VisualGDS", options.width, options.height, windowFlags);
+    if (!window) {
+        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetWindowMinimumSize(window, 1440, 940);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) renderer = SDL_CreateRenderer(window, "software");
+    if (!renderer) {
+        std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(renderer, 1);
+    SDL_SetRenderDrawColor(renderer, 7, 12, 19, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderPresent(renderer);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    FontSet fonts;
+    loadFonts(io, fonts);
+    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer3_Init(renderer);
+
+    const std::filesystem::path exeDir = SDL_GetBasePath();
+    App app;
+    app.assetDir = findAssetDir(exeDir);
+    if (SDL_Surface* icon = IMG_Load((app.assetDir / "icon.png").string().c_str())) {
+        SDL_SetWindowIcon(window, icon);
+        SDL_DestroySurface(icon);
+    }
+    app.init(exeDir / "data");
+    if (options.layout >= 0) {
+        app.layout = (LayoutMode)std::clamp(options.layout, 0, 2);
+        app.settings.layout = (int)app.layout;
+    }
+    app.modal = parseModal(options.modal);
+
+    ResourceCache resources;
+    resources.renderer = renderer;
+    resources.assetDir = app.assetDir;
+    const std::filesystem::path viewerPath = !options.gdsPath.empty()
+        ? std::filesystem::path(options.gdsPath)
+        : std::filesystem::path(options.openGdsPath);
+    if (!viewerPath.empty()) {
+        std::string error;
+        if (!resources.loadGdsProject(viewerPath, app, error)) {
+            std::fprintf(stderr, "GDS viewer: %s\n", error.c_str());
+            app.project.error = error;
+        }
+    } else if (options.demo) {
+        app.activateDemoProject();
+    }
+    if (!options.gdsPath.empty()) {
+        app.extractGds(std::filesystem::path(options.gdsPath));
+    }
+    if (options.simulate) {
+        std::string error;
+        if (!app.startNetlistSimulation(error)) {
+            std::fprintf(stderr, "Netlist simulation: %s\n", error.c_str());
+        } else {
+            app.modal = ModalKind::None;
+            app.gdsSimScreen = true;
+            app.setRunning(false);
+            app.toastTimer = 0.0f;
+            app.toast.clear();
+        }
+    }
+    if (app.project.mode == ProjectMode::Demo) {
+        resources.loadScene((int)app.layout);
+    }
+#ifdef _WIN32
+    if (!options.keepConsole && options.screenshot.empty()) {
+        FreeConsole();
+    }
+#endif
+
+    bool quit = false;
+    int frame = 0;
+    std::string lastWindowTitle = app.windowTitle();
+    SDL_SetWindowTitle(window, lastWindowTitle.c_str());
+    const int captureFrame = std::max(3, uiScript.endFrame);
+    bool scriptHasPosition = false;
+    ImVec2 scriptPosition(0.0f, 0.0f);
+    while (!quit) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            ImGui_ImplSDL3_ProcessEvent(&event);
+            if (event.type == SDL_EVENT_QUIT) quit = true;
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit = true;
+            if (event.type == SDL_EVENT_KEY_DOWN) {
+                if (event.key.key == SDLK_ESCAPE && app.modal != ModalKind::None) {
+                    const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+                    if (!ImGui::IsAnyItemActive() && !popupOpen) {
+                        app.modal = ModalKind::None;
+                        app.saveSettings();
+                    }
+                }
+                if (event.key.key == SDLK_F11) {
+                    const bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+                    SDL_SetWindowFullscreen(window, !fullscreen);
+                }
+                if (event.key.key == SDLK_SPACE &&
+                    (app.project.mode == ProjectMode::Demo ||
+                     (app.project.mode == ProjectMode::Gds && app.gdsSimScreen && app.netSimActive)) &&
+                    app.modal == ModalKind::None && !io.WantTextInput) {
+                    app.stepSim();
+                }
+            }
+        }
+
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        if (!uiScript.events.empty() && frame <= uiScript.endFrame) {
+            for (const ScriptEvent& ev : uiScript.events) {
+                if (ev.frame != frame) continue;
+                if (ev.type == 0) {
+                    scriptPosition = ImVec2(ev.x, ev.y);
+                    scriptHasPosition = true;
+                }
+                if (scriptHasPosition) io.AddMousePosEvent(scriptPosition.x, scriptPosition.y);
+                if (ev.type == 1) io.AddMouseButtonEvent(0, true);
+                if (ev.type == 2) io.AddMouseButtonEvent(0, false);
+            }
+            if (scriptHasPosition) io.AddMousePosEvent(scriptPosition.x, scriptPosition.y);
+        }
+        ImGui::NewFrame();
+        const float dt = std::min(io.DeltaTime, 0.1f);
+        app.tick(dt);
+
+        const Theme theme = themeFor((int)app.layout);
+        applyImGuiTheme(theme);
+
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->Pos);
+        ImGui::SetNextWindowSize(viewport->Size);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::Begin("##VisualGDSRoot", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar(3);
+
+        UI ui;
+        ui.dl = ImGui::GetWindowDrawList();
+        ui.th = &theme;
+        ui.app = &app;
+        ui.res = &resources;
+        ui.fonts = &fonts;
+        ui.W = viewport->Size.x;
+        ui.H = viewport->Size.y;
+        ui.dl->AddRectFilled(ImVec2(0, 0), ImVec2(ui.W, ui.H), theme.bg);
+
+        ui.blockInput = app.modal != ModalKind::None;
+        drawLayout(ui);
+        ui.blockInput = false;
+        if (app.modal != ModalKind::None) drawModal(ui);
+        drawToast(ui);
+        {
+            const std::string title = app.windowTitle();
+            if (title != lastWindowTitle) {
+                lastWindowTitle = title;
+                SDL_SetWindowTitle(window, title.c_str());
+            }
+        }
+
+        ImGui::End();
+        ImGui::Render();
+
+        SDL_SetRenderDrawColor(renderer, 7, 12, 19, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+
+        ++frame;
+        if (!options.screenshot.empty()) {
+            if (frame >= captureFrame) {
+                SDL_Surface* surface = SDL_RenderReadPixels(renderer, nullptr);
+                if (surface) {
+                    const auto screenshotPath = std::filesystem::path(options.screenshot);
+                    if (screenshotPath.has_parent_path()) {
+                        std::error_code ec;
+                        std::filesystem::create_directories(screenshotPath.parent_path(), ec);
+                    }
+                    if (!IMG_SavePNG(surface, screenshotPath.string().c_str())) {
+                        std::fprintf(stderr, "IMG_SavePNG failed: %s\n", SDL_GetError());
+                    }
+                    SDL_DestroySurface(surface);
+                }
+                quit = true;
+            }
+        } else {
+            SDL_RenderPresent(renderer);
+        }
+    }
+
+    if (options.screenshot.empty()) {
+        app.saveSettings();
+        app.saveQueue();
+    }
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}

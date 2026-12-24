@@ -1,0 +1,1163 @@
+#include "app.h"
+
+#include "gds.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+
+const std::array<LayerMeta, 7> kLayers = {{
+    {"labels",    "Метки",       "GDS 10/0 · labels",    "Метки",              1284, 10, 0xDCE7F5, 0x1B2333, 0xDCE7F5, true},
+    {"modules",   "Модули",      "GDS 11/0 · regions",   "Модули",               96, 11, 0x7C92B2, 0x657B95, 0x7C92B2, false},
+    {"vias",      "Виасы",       "GDS 6/0 · vias",       "Виасы",             22140,  6, 0x44E3A1, 0x11A37F, 0x44E3A1, true},
+    {"metal",     "Металл 1",    "GDS 5/0 · m1",         "Металл 1",           9812,  5, 0x5CB8FF, 0x2F6FD8, 0x5CB8FF, true},
+    {"poly",      "Поликремний", "GDS 4/0 · poly",       "Поликремний",        8641,  4, 0xFF6FB5, 0xD1348C, 0xFF6FB5, true},
+    {"pockets",   "Карманы",     "GDS 2/0 · wells",      "Карман (well)",        38,  2, 0x6D62FF, 0x8F66E8, 0x6D62FF, true},
+    {"diffusion", "Диффузия",    "GDS 1/0 · diffusion",  "Диффузия",           7436,  1, 0xFFC857, 0xE3A41B, 0xFFC857, true},
+}};
+
+namespace {
+
+uint32_t mixHex(uint32_t a, uint32_t b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const uint32_t ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+    const uint32_t br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+    const uint32_t r = uint32_t(ar + (br - ar) * t);
+    const uint32_t g = uint32_t(ag + (bg - ag) * t);
+    const uint32_t bl = uint32_t(ab + (bb - ab) * t);
+    return (r << 16) | (g << 8) | bl;
+}
+
+std::string currentClock() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+    localtime_s(&local, &tt);
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%02d:%02d", local.tm_hour, local.tm_min);
+    return buffer;
+}
+
+bool readBool(const std::string& v) {
+    return v == "1" || v == "true" || v == "True" || v == "yes";
+}
+
+LogicVal logicFromNetValue(int value) {
+    if (value == 1) return LogicVal::One;
+    if (value == 0) return LogicVal::Zero;
+    return LogicVal::HighZ;
+}
+
+std::string squeeze(std::string value) {
+    for (char& ch : value) {
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    }
+    while (!value.empty() && value.back() == ' ') value.pop_back();
+    return value;
+}
+
+} // namespace
+
+const char* layoutName(int layout) {
+    switch (layout) {
+        case 1: return "Поток";
+        case 2: return "Студия сигналов";
+        default: return "Пульт инженера";
+    }
+}
+
+const char* layoutKey(int layout) {
+    switch (layout) {
+        case 1: return "flow";
+        case 2: return "studio";
+        default: return "cockpit";
+    }
+}
+
+const char* layoutLatin(int layout) {
+    switch (layout) {
+        case 1: return "Flow";
+        case 2: return "Signal Studio";
+        default: return "Cockpit";
+    }
+}
+
+uint32_t layerColorFor(int layout, int layerIndex) {
+    if (layerIndex < 0 || layerIndex >= (int)kLayers.size()) return 0xFFFFFF;
+    if (layout == 1) return kLayers[layerIndex].colorV2;
+    if (layout == 2) return kLayers[layerIndex].colorV3;
+    return kLayers[layerIndex].colorV1;
+}
+
+std::string toLowerCopy(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return value;
+}
+
+std::string trimCopy(const std::string& value) {
+    size_t first = 0;
+    while (first < value.size() && std::isspace((unsigned char)value[first])) ++first;
+    size_t last = value.size();
+    while (last > first && std::isspace((unsigned char)value[last - 1])) --last;
+    return value.substr(first, last - first);
+}
+
+bool sameSourcePath(const std::filesystem::path& a, const std::filesystem::path& b) {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec;
+    if (std::filesystem::equivalent(a, b, ec)) return true;
+    ec.clear();
+    const std::filesystem::path canonicalA = std::filesystem::weakly_canonical(a, ec);
+    if (ec) return false;
+    const std::filesystem::path canonicalB = std::filesystem::weakly_canonical(b, ec);
+    return !ec && canonicalA == canonicalB;
+}
+
+App::App() = default;
+
+void App::init(const std::filesystem::path& dataDirectory) {
+    dataDir = dataDirectory;
+    exportDir = dataDir / "exports";
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir, ec);
+    std::filesystem::create_directories(exportDir, ec);
+    loadSettings();
+    seedContent();
+    for (int i = 0; i < (int)kLayers.size(); ++i) layerVisible[i] = kLayers[i].visibleByDefault;
+    loadQueue();
+    layout = (LayoutMode)std::clamp(settings.layout, 0, 2);
+    resetSim(true);
+    objectSelected = true;
+}
+
+int App::layerCount(int index) const {
+    if (index < 0 || index >= (int)kLayers.size()) return 0;
+    if (project.mode == ProjectMode::Gds) return project.layerCounts[(size_t)index];
+    if (project.mode == ProjectMode::Demo) return kLayers[(size_t)index].count;
+    return 0;
+}
+
+void App::setGdsProject(const std::filesystem::path& sourcePath, const std::string& cellName,
+                        int polygons, int layerCountValue, const std::array<int, 7>& layerCounts,
+                        int ignoredLayerCount, const std::string& ignoredLayers,
+                        double dbuMeters, double widthUm, double heightUm,
+                        double previewOriginXnm, double previewTopYnm, double previewNmPerPixel) {
+    stopNetlistSimulation();
+    project = ProjectInfo{};
+    project.mode = ProjectMode::Gds;
+    project.sourcePath = sourcePath;
+    project.fileName = gdsio::pathToUtf8(sourcePath.filename());
+    project.cellName = cellName;
+    project.polygons = polygons;
+    project.layerCount = layerCountValue;
+    project.layerCounts = layerCounts;
+    project.ignoredLayerCount = ignoredLayerCount;
+    project.ignoredLayers = ignoredLayers;
+    project.dbuMeters = dbuMeters;
+    project.widthUm = widthUm;
+    project.heightUm = heightUm;
+    project.previewOriginXnm = previewOriginXnm;
+    project.previewTopYnm = previewTopYnm;
+    project.previewNmPerPixel = previewNmPerPixel;
+    project.error.clear();
+    setRunning(false);
+    const bool hasPhysicalGeometry = layerCounts[6] > 0 || layerCounts[4] > 0 || layerCounts[3] > 0 ||
+                                      layerCounts[2] > 0;
+    for (int i = 0; i < (int)kLayers.size(); ++i) {
+        const bool auxiliaryLabels = i == 0 && hasPhysicalGeometry;
+        layerVisible[i] = layerCounts[(size_t)i] > 0 && kLayers[i].visibleByDefault && !auxiliaryLabels;
+    }
+    objectSelected = false;
+    gdsIssuesMatchProject = gdsExtractionDone && sameSourcePath(project.sourcePath, gdsExtractionPath);
+    gdsSelectedIssue = -1;
+    gdsIssueFocusPending = false;
+    gdsShowIssueOverlay = true;
+    for (int i = 0; i < 3; ++i) {
+        zoom[i] = 1.0f;
+        panX[i] = 0.0f;
+        panY[i] = 0.0f;
+    }
+}
+
+void App::activateDemoProject() {
+    stopNetlistSimulation();
+    project = ProjectInfo{};
+    project.mode = ProjectMode::Demo;
+    project.fileName = "sm83.gds";
+    project.cellName = "TOP";
+    for (int i = 0; i < (int)kLayers.size(); ++i) {
+        project.layerCounts[(size_t)i] = kLayers[(size_t)i].count;
+        layerVisible[(size_t)i] = kLayers[(size_t)i].visibleByDefault;
+    }
+    project.layerCount = (int)kLayers.size();
+    objectSelected = true;
+    gdsIssuesMatchProject = false;
+    gdsSelectedIssue = -1;
+    gdsIssueFocusPending = false;
+    for (int i = 0; i < 3; ++i) {
+        zoom[i] = 1.0f;
+        panX[i] = 0.0f;
+        panY[i] = 0.0f;
+    }
+    resetSim(true);
+}
+
+void App::closeProject() {
+    stopNetlistSimulation();
+    project = ProjectInfo{};
+    for (bool& visible : layerVisible) visible = false;
+    objectSelected = false;
+    gdsIssuesMatchProject = false;
+    gdsSelectedIssue = -1;
+    gdsIssueFocusPending = false;
+    setRunning(false);
+}
+
+std::string App::windowTitle() const {
+    if (project.mode == ProjectMode::Gds && !project.fileName.empty()) {
+        if (netSimActive && gdsSimScreen) return "VisualGDS — " + project.fileName + " (симуляция)";
+        return "VisualGDS — " + project.fileName;
+    }
+    if (project.mode == ProjectMode::Demo) return "VisualGDS — SM83 (демо)";
+    return "VisualGDS";
+}
+
+void App::seedContent() {
+    signals.clear();
+    auto add = [&](const char* id, const char* name, const char* kind, uint32_t color, bool monitored) {
+        SignalDef s;
+        s.id = id;
+        s.name = name;
+        s.kind = kind;
+        s.color = color;
+        s.monitored = monitored;
+        signals.push_back(std::move(s));
+    };
+    add("clk", "CLK", "такт", 0xFFC857, true);
+    add("reset", "RESET", "сброс", 0x9FB3C8, false);
+    add("a15", "A15", "адрес", 0x5CB8FF, true);
+    add("rd", "/RD", "чтение", 0xFF6FB5, true);
+    add("db0", "DB0", "данные", 0x44E3A1, true);
+    add("nmi", "NMI", "вход", 0xB7A1FF, true);
+    add("d0", "/D0", "затвор", 0xF2C66D, false);
+    add("q0", "Q0", "регистр", 0x7CD7FF, false);
+
+    rules = {
+        {"clk", "CLK", "генератор", "Меандр · период 2 шага · 50%", true, 0, 1, 2, 0},
+        {"reset", "RESET", "уровень", "Снять 1 → 0, удерживать 1 шаг", true, 4, 1, 1, 0},
+        {"pa", "PA[7:0]", "шина", "Установить значение 0x42", true, 12, 1, 1, 0x42},
+        {"nmi", "NMI", "импульс", "Активный 0 · длительность 1 шаг", true, 43, 1, 1, 0},
+    };
+
+    tasks = {
+        {1042, "Разметить слой vias в ROM", "VDD/GND по цвету: 24 зелёных, 6 красных. Проверить пересечения с m1.", "work", "agent-sm83-01", "14:32", "vias", "ROM · X 4 820 · Y 1 940"},
+        {1041, "Проверить карманы в блоке ALU", "Сверить p-карманы с диффузией по периметру, отметить спорные участки.", "queue", "—", "14:18", "pockets", "ALU · 31 фигура"},
+        {1040, "Уточнить метку module5", "Найти границу модуля и предложить имя для слоя подсветки.", "queue", "—", "14:05", "modules", "module5 · регион"},
+        {1039, "Сверить 3via-переходы", "Отчёт: 118 переходов, 0 разрывов, 2 кандидата на ручную проверку.", "done", "agent-sm83-01", "13:48", "vias", "отчёт · 118 переходов"},
+    };
+    nextTaskId = 1043;
+
+    resetWizardPresets();
+}
+
+void App::loadSettings() {
+    settings = Settings{};
+    std::ifstream in(dataDir / "settings.ini");
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        const size_t pos = line.find('=');
+        if (pos == std::string::npos) continue;
+        const std::string key = trimCopy(line.substr(0, pos));
+        const std::string value = trimCopy(line.substr(pos + 1));
+        if (key == "layout") settings.layout = std::clamp(std::atoi(value.c_str()), 0, 2);
+        else if (key == "showLogic") settings.showLogic = readBool(value);
+        else if (key == "showGrid") settings.showGrid = readBool(value);
+        else if (key == "autoScrollWaves") settings.autoScrollWaves = readBool(value);
+        else if (key == "showHints") settings.showHints = readBool(value);
+        else if (key == "runDelayMs") settings.runDelayMs = std::clamp(std::atoi(value.c_str()), 40, 2000);
+        else if (key == "runMultiplier") {
+            int v = std::atoi(value.c_str());
+            settings.runMultiplier = (v == 2 || v == 4) ? v : 1;
+        } else if (key == "apiEnabled") settings.apiEnabled = readBool(value);
+        else if (key == "apiPort") settings.apiPort = std::clamp(std::atoi(value.c_str()), 1024, 65535);
+    }
+}
+
+void App::saveSettings() const {
+    std::ofstream out(dataDir / "settings.ini");
+    if (!out) return;
+    out << "layout=" << (int)layout << '\n';
+    out << "showLogic=" << (settings.showLogic ? 1 : 0) << '\n';
+    out << "showGrid=" << (settings.showGrid ? 1 : 0) << '\n';
+    out << "autoScrollWaves=" << (settings.autoScrollWaves ? 1 : 0) << '\n';
+    out << "showHints=" << (settings.showHints ? 1 : 0) << '\n';
+    out << "runDelayMs=" << settings.runDelayMs << '\n';
+    out << "runMultiplier=" << settings.runMultiplier << '\n';
+    out << "apiEnabled=" << (settings.apiEnabled ? 1 : 0) << '\n';
+    out << "apiPort=" << settings.apiPort << '\n';
+}
+
+void App::loadQueue() {
+    std::ifstream in(dataDir / "agent_queue.txt");
+    if (!in) return;
+    std::vector<AgentTask> loaded;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        AgentTask t;
+        if (!(ss >> t.id >> std::quoted(t.title) >> std::quoted(t.desc) >> std::quoted(t.status)
+                 >> std::quoted(t.agent) >> std::quoted(t.time) >> std::quoted(t.tag) >> std::quoted(t.context))) continue;
+        loaded.push_back(std::move(t));
+    }
+    if (!loaded.empty()) {
+        tasks = std::move(loaded);
+        nextTaskId = 0;
+        for (const auto& t : tasks) nextTaskId = std::max(nextTaskId, t.id + 1);
+    }
+}
+
+void App::saveQueue() const {
+    std::ofstream out(dataDir / "agent_queue.txt");
+    if (!out) return;
+    out << "# VisualGDS agent queue v1\n";
+    for (const auto& t : tasks) {
+        out << t.id << ' ' << std::quoted(t.title) << ' ' << std::quoted(t.desc) << ' '
+            << std::quoted(t.status) << ' ' << std::quoted(t.agent) << ' '
+            << std::quoted(t.time) << ' ' << std::quoted(t.tag) << ' '
+            << std::quoted(t.context) << '\n';
+    }
+}
+
+void App::resetCpu() {
+    pc = 0;
+    acc = 0;
+    nmiPending = false;
+    previousClk = LogicVal::Zero;
+    for (auto& s : signals) {
+        s.now = LogicVal::Zero;
+        s.prev = LogicVal::Zero;
+        s.history.clear();
+    }
+}
+
+void App::resetSim(bool preRoll) {
+    if (netSimActive) {
+        resetNetlistSimulation(preRoll);
+        return;
+    }
+    running = false;
+    runAccum = 0.0f;
+    step = 0;
+    conflicts = 0;
+    lastChanges = 0;
+    settled = true;
+    resetCpu();
+    evaluateStep(true);
+    if (preRoll) {
+        while (step < 42) stepSim();
+    }
+    objectSelected = true;
+}
+
+ScenarioRule* App::rule(const std::string& id) {
+    for (auto& r : rules) if (r.id == id) return &r;
+    return nullptr;
+}
+
+const ScenarioRule* App::rule(const std::string& id) const {
+    for (const auto& r : rules) if (r.id == id) return &r;
+    return nullptr;
+}
+
+void App::resetScenario() {
+    rules = {
+        {"clk", "CLK", "генератор", "Меандр · период 2 шага · 50%", true, 0, 1, 2, 0},
+        {"reset", "RESET", "уровень", "Снять 1 → 0, удерживать 1 шаг", true, 4, 1, 1, 0},
+        {"pa", "PA[7:0]", "шина", "Установить значение 0x42", true, 12, 1, 1, 0x42},
+        {"nmi", "NMI", "импульс", "Активный 0 · длительность 1 шаг", true, 43, 1, 1, 0},
+    };
+}
+
+void App::refreshScenarioDescriptions() {
+    auto pluralSteps = [](int n) -> const char* {
+        const int mod100 = n % 100;
+        const int mod10 = n % 10;
+        if (mod100 >= 11 && mod100 <= 14) return "шагов";
+        if (mod10 == 1) return "шаг";
+        if (mod10 >= 2 && mod10 <= 4) return "шага";
+        return "шагов";
+    };
+    for (auto& r : rules) {
+        if (r.id == "clk") {
+            r.desc = "Меандр · период " + std::to_string(std::max(1, r.period)) + " " + pluralSteps(std::max(1, r.period)) + " · 50%";
+        } else if (r.id == "reset") {
+            r.desc = "Снять 1 → 0 на шаге " + std::to_string(r.step);
+        } else if (r.id == "pa") {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "Установить значение 0x%02X на шаге %d", r.value & 0xFF, r.step);
+            r.desc = buf;
+        } else if (r.id == "nmi") {
+            r.desc = "Активный 0 · длительность " + std::to_string(std::max(1, r.duration)) + " " +
+                     pluralSteps(std::max(1, r.duration)) + " · шаг " + std::to_string(r.step);
+        }
+    }
+}
+
+void App::applyScenarioInputs(int atStep, bool& clk, bool& reset, bool& nmi, int& pa) const {
+    const ScenarioRule* c = rule("clk");
+    const ScenarioRule* r = rule("reset");
+    const ScenarioRule* n = rule("nmi");
+    const ScenarioRule* p = rule("pa");
+
+    clk = false;
+    if (c && c->enabled) {
+        const int period = std::max(1, c->period);
+        const int half = std::max(1, period / 2);
+        clk = ((atStep / half) % 2) == 0;
+    }
+    reset = false;
+    if (r && r->enabled) reset = atStep < r->step;
+    nmi = true;
+    if (n && n->enabled) nmi = !(atStep >= n->step && atStep < n->step + std::max(1, n->duration));
+    pa = 0;
+    if (p && p->enabled && atStep >= p->step) pa = p->value & 0xFF;
+}
+
+uint8_t App::dataByte(int pa) const {
+    return (uint8_t)((pc * 3 + pa) & 0xFF);
+}
+
+void App::evaluateStep(bool initial) {
+    if (!initial) {
+        for (auto& s : signals) s.prev = s.now;
+    }
+
+    bool clk = false, reset = false, nmi = true;
+    int pa = 0;
+    applyScenarioInputs(step, clk, reset, nmi, pa);
+    const bool rising = !initial && previousClk == LogicVal::Zero && clk;
+    const bool prevWasZero = previousClk == LogicVal::Zero;
+
+    if (reset) {
+        pc = 0;
+        acc = 0;
+        nmiPending = false;
+    } else {
+        if (!nmi) nmiPending = true;
+        if (rising && prevWasZero) {
+            if (nmiPending) {
+                pc = 0x20;
+                nmiPending = false;
+            } else {
+                pc = (uint8_t)(pc + 1);
+            }
+            const int phase = pc & 3;
+            const bool readActive = (phase == 1 || phase == 2);
+            if (readActive) acc = dataByte(pa);
+        }
+    }
+
+    const int phase = pc & 3;
+    const bool readActive = !reset && (phase == 1 || phase == 2);
+    const bool a15 = (((uint16_t)(0x7FE0 + pc)) & 0x8000) != 0;
+    const LogicVal rd = readActive ? LogicVal::Zero : LogicVal::One;
+    const uint8_t data = dataByte(pa);
+    const LogicVal db0 = readActive ? ((data & 1) ? LogicVal::One : LogicVal::Zero) : LogicVal::HighZ;
+    const LogicVal d0 = (pc & 2) ? LogicVal::One : LogicVal::Zero;
+    const LogicVal q0 = (acc & 1) ? LogicVal::One : LogicVal::Zero;
+
+    auto set = [&](const std::string& id, LogicVal value) {
+        SignalDef* s = findSignal(id);
+        if (!s) return;
+        s->now = value;
+        s->history.push_back(value);
+        if (initial) s->prev = value;
+    };
+
+    set("clk", clk ? LogicVal::One : LogicVal::Zero);
+    set("reset", reset ? LogicVal::One : LogicVal::Zero);
+    set("nmi", nmi ? LogicVal::One : LogicVal::Zero);
+    set("a15", a15 ? LogicVal::One : LogicVal::Zero);
+    set("rd", rd);
+    set("db0", db0);
+    set("d0", d0);
+    set("q0", q0);
+
+    previousClk = clk ? LogicVal::One : LogicVal::Zero;
+    settled = true;
+    lastChanges = 0;
+    // The demo engine resolves a step in one delta; conflicts are counted by the
+    // bus resolver when two active drivers disagree (not triggered by the demo program).
+    conflicts = 0;
+}
+
+void App::stepSim() {
+    if (netSimActive) {
+        ++step;
+        evaluateNetlistStep(false);
+        return;
+    }
+    ++step;
+    evaluateStep(false);
+}
+
+void App::tick(float dt) {
+    if (toastTimer > 0.0f) toastTimer = std::max(0.0f, toastTimer - dt);
+    if (settingsSavedFlash > 0.0f) settingsSavedFlash = std::max(0.0f, settingsSavedFlash - dt);
+    if (!running) return;
+    const float interval = std::max(0.03f, settings.runDelayMs / 1000.0f) / std::max(1, settings.runMultiplier);
+    runAccum += dt;
+    int guard = 0;
+    while (runAccum >= interval && guard < 5) {
+        stepSim();
+        runAccum -= interval;
+        ++guard;
+    }
+    if (guard == 5) runAccum = 0.0f;
+}
+
+SignalDef* App::findSignal(const std::string& id) {
+    for (auto& s : signals) if (s.id == id) return &s;
+    return nullptr;
+}
+
+const SignalDef* App::findSignal(const std::string& id) const {
+    for (const auto& s : signals) if (s.id == id) return &s;
+    return nullptr;
+}
+
+LogicVal App::value(const std::string& id) const {
+    const SignalDef* s = findSignal(id);
+    return s ? s->now : LogicVal::HighZ;
+}
+
+LogicVal App::previous(const std::string& id) const {
+    const SignalDef* s = findSignal(id);
+    return s ? s->prev : LogicVal::HighZ;
+}
+
+bool App::addMonitor(const std::string& id) {
+    SignalDef* s = findSignal(id);
+    if (!s || !s->canMonitor) return false;
+    if (s->monitored) return false;
+    s->monitored = true;
+    return true;
+}
+
+std::vector<SignalDef*> App::monitoredSignals() {
+    std::vector<SignalDef*> out;
+    for (auto& s : signals) if (s.monitored) out.push_back(&s);
+    return out;
+}
+
+std::vector<const SignalDef*> App::monitoredSignals() const {
+    std::vector<const SignalDef*> out;
+    for (const auto& s : signals) if (s.monitored) out.push_back(&s);
+    return out;
+}
+
+const std::vector<const SignalDef*> App::allSignals() const {
+    std::vector<const SignalDef*> out;
+    for (const auto& s : signals) out.push_back(&s);
+    return out;
+}
+
+void App::toggleLayer(int index) {
+    if (index < 0 || index >= (int)layerVisible.size()) return;
+    layerVisible[index] = !layerVisible[index];
+}
+
+std::array<MarkerDef, 5> App::markersFor(LayoutMode mode) {
+    if (mode == LayoutMode::Flow) {
+        return {{{0.220f, 0.294f, "clk"}, {0.340f, 0.320f, "a15"}, {0.616f, 0.288f, "rd"}, {0.862f, 0.316f, "db0"}, {0.678f, 0.504f, "nmi"}}};
+    }
+    if (mode == LayoutMode::Studio) {
+        return {{{0.184f, 0.294f, "clk"}, {0.306f, 0.424f, "a15"}, {0.632f, 0.442f, "rd"}, {0.804f, 0.420f, "db0"}, {0.462f, 0.576f, "nmi"}}};
+    }
+    return {{{0.174f, 0.466f, "a15"}, {0.373f, 0.420f, "clk"}, {0.698f, 0.439f, "rd"}, {0.832f, 0.306f, "db0"}, {0.620f, 0.554f, "nmi"}}};
+}
+
+const char* App::objectName(LayoutMode mode) {
+    return mode == LayoutMode::Flow ? "FET M21" : mode == LayoutMode::Studio ? "FET M33" : "FET M12";
+}
+
+const char* App::objectRegion(LayoutMode mode) {
+    return mode == LayoutMode::Cockpit ? "Регистровый файл · ячейка Reg 1" : "Блок управления · module5";
+}
+
+const char* App::objectCoords(LayoutMode mode) {
+    return mode == LayoutMode::Flow ? "X 4 120 · Y 1 860" : mode == LayoutMode::Studio ? "X 4 820 · Y 1 940" : "X 2 415 · Y 3 380";
+}
+
+const char* App::objectGate(LayoutMode) {
+    return "/D0";
+}
+
+void App::addSelectedToMonitor() {
+    if (addMonitor("d0")) {
+        showToast("Сигнал /D0 добавлен в монитор");
+    } else {
+        showToast("Сигнал /D0 уже в мониторе");
+    }
+}
+
+int App::activeTaskCount() const {
+    int count = 0;
+    for (const auto& t : tasks) if (t.status != "done") ++count;
+    return count;
+}
+
+int App::taskCount(const std::string& status) const {
+    int count = 0;
+    for (const auto& t : tasks) if (t.status == status) ++count;
+    return count;
+}
+
+void App::addAgentNote() {
+    std::string body = trimCopy(agentNote);
+    if (body.empty()) return;
+    AgentTask task;
+    task.id = nextTaskId++;
+    std::string firstLine = body;
+    const size_t lineEnd = firstLine.find('\n');
+    if (lineEnd != std::string::npos) firstLine = firstLine.substr(0, lineEnd);
+    firstLine = trimCopy(firstLine);
+    if (firstLine.size() > 58) firstLine = firstLine.substr(0, 55) + "...";
+    task.title = firstLine.empty() ? "Заметка агенту" : firstLine;
+    task.desc = squeeze(body);
+    task.status = "queue";
+    task.agent = "—";
+    task.time = currentClock();
+    task.tag = agentType;
+    task.context = std::string(objectName(layout)) + " · " + objectCoords(layout);
+    tasks.insert(tasks.begin(), task);
+    agentNote.clear();
+    saveQueue();
+    showToast("Заметка добавлена в очередь агентов");
+}
+
+void App::setRunMultiplier(int value) {
+    if (value != 1 && value != 2 && value != 4) value = 1;
+    settings.runMultiplier = value;
+}
+
+void App::showToast(const std::string& text, float seconds) {
+    toast = text;
+    toastTimer = seconds;
+}
+
+bool App::exportVCD(const std::filesystem::path& path) const {
+    const auto monitored = monitoredSignals();
+    if (monitored.empty()) return false;
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    out << "$date\n\t" << currentClock() << " local time\n$end\n";
+    out << "$version\n\tVisualGDS 0.6.2\n$end\n";
+    out << "$timescale\n\t1 step\n$end\n";
+    out << "$scope module visualgds $end\n";
+    const std::string symbols = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz";
+    for (size_t i = 0; i < monitored.size(); ++i) {
+        const char symbol = i < symbols.size() ? symbols[i] : '?';
+        std::string ref = monitored[i]->id;
+        std::replace(ref.begin(), ref.end(), ' ', '_');
+        out << "$var wire 1 " << symbol << " " << ref << " $end\n";
+    }
+    out << "$upscope $end\n$enddefinitions $end\n";
+    auto emit = [&](int at, bool all) {
+        out << '#' << at << '\n';
+        for (size_t i = 0; i < monitored.size(); ++i) {
+            const SignalDef* s = monitored[i];
+            if (s->history.empty()) continue;
+            const size_t index = (size_t)std::min<int>(at, (int)s->history.size() - 1);
+            const LogicVal v = s->history[index];
+            if (!all && index > 0) {
+                const LogicVal p = s->history[index - 1];
+                if (p == v) continue;
+            }
+            const char symbol = i < symbols.size() ? symbols[i] : '?';
+            char val = v == LogicVal::Zero ? '0' : v == LogicVal::One ? '1' : 'z';
+            out << val << symbol << '\n';
+        }
+    };
+    emit(0, true);
+    for (int at = 1; at <= step; ++at) {
+        bool any = false;
+        for (const SignalDef* s : monitored) {
+            if (!s->history.empty() && (size_t)at < s->history.size() && at > 0 &&
+                s->history[at] != s->history[at - 1]) {
+                any = true;
+                break;
+            }
+        }
+        if (any || (at % 10) == 0) emit(at, false);
+    }
+    return true;
+}
+
+void App::resetWizardPresets() {
+    wizardSources.clear();
+    if (!assetDir.empty()) {
+        for (const auto& layer : kLayers) {
+            WizardSource src;
+            src.path = assetDir / "sources" / ("sm83_" + std::string(layer.key) + ".png");
+            src.fileName = "sm83_" + std::string(layer.key) + ".png";
+            src.type = layer.type;
+            src.level = layer.level;
+            src.color = layer.colorV1;
+            src.isPattern = std::string(layer.key) == "vias";
+            src.fromPreset = true;
+            src.auxiliary = std::string(layer.key) == "labels" || std::string(layer.key) == "modules";
+            src.splitColors = !src.auxiliary;
+            src.layerKey = layer.key;
+            wizardSources.push_back(std::move(src));
+        }
+    }
+    wizardDone = false;
+    wizardSkipped = 0;
+    wizardColorGroups = 0;
+    wizardWarning.clear();
+}
+
+bool App::addWizardSourceFromDialog() {
+    const auto files = gds::pickPngFiles();
+    if (files.empty()) return false;
+    int added = 0;
+    for (const auto& path : files) {
+        bool duplicate = false;
+        for (const auto& existing : wizardSources) {
+            std::error_code equivalentError;
+            if (std::filesystem::equivalent(path, existing.path, equivalentError)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        WizardSource src;
+        std::string error;
+        if (!gds::makeWizardSource(path, src, error)) continue;
+        wizardSources.push_back(std::move(src));
+        ++added;
+    }
+    if (added == 0) {
+        showToast("Не удалось добавить PNG-маски");
+        return false;
+    }
+    wizardDone = false;
+    wizardSkipped = 0;
+    wizardColorGroups = 0;
+    wizardWarning.clear();
+    return true;
+}
+
+bool App::runWizardConversion() {
+    if (wizardSources.empty()) {
+        showToast("Добавьте PNG-маски для конвертации");
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(exportDir, ec);
+    bool hasSm83 = false, has2A03 = false, has2C02 = false, has6502 = false;
+    for (const auto& source : wizardSources) {
+        const std::string name = toLowerCopy(source.fileName);
+        hasSm83 |= name.find("sm83") != std::string::npos;
+        has2A03 |= name.find("2a03") != std::string::npos;
+        has2C02 |= name.find("2c02") != std::string::npos;
+        has6502 |= name.find("6502") != std::string::npos;
+    }
+    const char* outputName = hasSm83 ? "sm83_from_png.gds"
+        : has2A03 ? "2A03G_from_png.gds"
+        : has2C02 ? "2C02G_from_png.gds"
+        : has6502 ? "6502_from_png.gds"
+        : "masks_from_png.gds";
+    const auto output = exportDir / outputName;
+    gds::ConvertStats stats;
+    const bool ok = gds::convertSourcesToGds(wizardSources, output, stats);
+    if (ok) {
+        wizardDone = true;
+        wizardOutput = output.string();
+        wizardPolygons = stats.polygons;
+        wizardAngleCount = stats.angleCount;
+        wizardSkipped = stats.skipped;
+        wizardColorGroups = stats.colorGroups;
+        wizardWarning = stats.warnings.empty() ? std::string() : stats.warnings.front();
+        wizardProgress = 1.0f;
+        if (stats.skipped > 0) {
+            showToast("GDS сохранён, но пропущено контуров: " + std::to_string(stats.skipped));
+        } else {
+            showToast("GDS сохранён: " + output.filename().string());
+        }
+    } else {
+        wizardDone = false;
+        wizardWarning = stats.error.empty() ? "не удалось прочитать PNG" : stats.error;
+        showToast("Не удалось конвертировать: " + wizardWarning);
+    }
+    return ok;
+}
+
+bool App::extractGds(const std::filesystem::path& path) {
+    stopNetlistSimulation();
+    gdsExtractionDone = false;
+    gdsExtractionError.clear();
+    gdsExtractionSource = gdsio::pathToUtf8(path);
+    gdsExtractionName = gdsio::pathToUtf8(path.filename());
+    gdsExtractionPath = path;
+    gdsIssuesMatchProject = false;
+    gdsSelectedIssue = -1;
+    gdsIssueFocusPending = false;
+    gdsExtraction = netlist::Extraction{};
+    gdsOutputs = netlist::OutputPaths{};
+    netMapping = netsim::Mapping{};
+    netMappingDraft = netsim::Mapping{};
+    netVddCandidates.clear();
+    netVssCandidates.clear();
+    netInputCandidates.clear();
+
+    gdsio::Library library;
+    gdsio::LoadOptions loadOptions;
+    std::string error;
+    if (!gdsio::load(path, library, loadOptions, error)) {
+        gdsExtractionError = "Не удалось загрузить GDS: " + error;
+        modal = ModalKind::Netlist;
+        showToast("GDS не загружен");
+        return false;
+    }
+
+    netlist::Options options;
+    options.sourcePath = gdsExtractionSource;
+    netlist::Extraction extraction;
+    if (!netlist::extract(library, options, extraction, error)) {
+        gdsExtractionError = "Не удалось извлечь нетлист: " + error;
+        modal = ModalKind::Netlist;
+        showToast("Извлечение нетлиста не выполнено");
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(exportDir, ec);
+    const std::filesystem::path basePath = exportDir / path.stem();
+    netlist::OutputPaths outputs;
+    if (!netlist::writeOutputs(extraction, basePath, outputs, error)) {
+        gdsExtractionError = "Не удалось записать результаты: " + error;
+        modal = ModalKind::Netlist;
+        showToast("Не удалось записать нетлист");
+        return false;
+    }
+
+    gdsExtraction = std::move(extraction);
+    gdsOutputs = std::move(outputs);
+    gdsExtractionDone = true;
+    gdsExtractionError.clear();
+    gdsIssueFilter = 3;
+    gdsIssuePage = 0;
+    gdsTopologyFilter = gdsExtraction.counts.errors > 0 ? 0
+        : gdsExtraction.counts.warnings > 0 ? 1
+        : gdsExtraction.counts.infos > 0 ? 2 : 3;
+    gdsSelectedIssue = -1;
+    gdsIssueFocusPending = false;
+    gdsShowIssueOverlay = true;
+    gdsIssuesMatchProject = project.mode == ProjectMode::Gds &&
+                            sameSourcePath(project.sourcePath, gdsExtractionPath);
+    netMapping = netsim::autoMapping(gdsExtraction);
+    netMappingDraft = netMapping;
+    netlistProbesChosen = false;
+    netSimConfigured = false;
+    refreshNetlistMappingCandidates();
+    modal = ModalKind::Netlist;
+    if (gdsExtraction.counts.errors > 0) {
+        showToast("Нетлист извлечён; ошибок: " + std::to_string(gdsExtraction.counts.errors));
+    } else {
+        showToast("Нетлист извлечён: " + std::to_string(gdsExtraction.counts.transistors) + " транзисторов");
+    }
+    return true;
+}
+
+bool App::openGdsAndExtractFromDialog() {
+    const std::filesystem::path path = gdsio::pickGdsFile();
+    if (path.empty()) return false;
+    return extractGds(path);
+}
+
+// -----------------------------------------------------------------------------
+// Extracted-netlist simulation (GDS projects)
+// -----------------------------------------------------------------------------
+
+bool App::netlistSimulationReady() const {
+    return gdsExtractionDone && gdsIssuesMatchProject && gdsExtraction.counts.transistors > 0;
+}
+
+void App::refreshNetlistMappingCandidates() {
+    netVddCandidates.clear();
+    netVssCandidates.clear();
+    netInputCandidates.clear();
+    if (!gdsExtractionDone) return;
+    netVddCandidates = netsim::candidates(gdsExtraction, netsim::RoleKind::Vdd);
+    netVssCandidates = netsim::candidates(gdsExtraction, netsim::RoleKind::Vss);
+    netInputCandidates = netsim::candidates(gdsExtraction, netsim::RoleKind::Input);
+}
+
+void App::saveDemoSimulationState() {
+    if (demoSimulationSaved) return;
+    demoSavedSignals = signals;
+    demoSavedRules = rules;
+    demoSimulationSaved = true;
+}
+
+void App::restoreDemoSimulationState() {
+    if (!demoSimulationSaved) return;
+    signals = std::move(demoSavedSignals);
+    rules = std::move(demoSavedRules);
+    demoSavedSignals.clear();
+    demoSavedRules.clear();
+    demoSimulationSaved = false;
+}
+
+void App::stopNetlistSimulation() {
+    restoreDemoSimulationState();
+    running = false;
+    runAccum = 0.0f;
+    netSimActive = false;
+    netSimConfigured = false;
+    gdsSimScreen = false;
+    netlistProbesChosen = false;
+    netSignalNets.clear();
+}
+
+void App::buildNetlistSignals() {
+    signals.clear();
+    netSignalNets.clear();
+    auto add = [&](const std::string& id, const std::string& name, const std::string& kind, uint32_t color,
+                   int net, bool valid) {
+        if (!valid) return;
+        SignalDef s;
+        s.id = id;
+        s.name = name;
+        s.kind = kind;
+        s.color = color;
+        s.monitored = true;
+        s.now = LogicVal::HighZ;
+        s.prev = LogicVal::HighZ;
+        signals.push_back(std::move(s));
+        netSignalNets.push_back(net);
+    };
+    auto netName = [](int net) {
+        return net > 0 ? std::string("N") + std::to_string(net) : std::string("—");
+    };
+    add("clk", "CLK · " + netName(netMapping.clkNet), "такт", 0xFFC857, netMapping.clkNet, true);
+    add("reset", "RESET · " + netName(netMapping.resetNet), "сброс", 0x9FB3C8, netMapping.resetNet, true);
+    add("nmi", "NMI · " + netName(netMapping.nmiNet), "вход", 0xB7A1FF, netMapping.nmiNet, true);
+    const uint32_t probeColors[5] = {0x5CB8FF, 0xFF6FB5, 0x44E3A1, 0xF2C66D, 0x7CD7FF};
+    int probeIndex = 0;
+    for (int net : netMapping.probeNets) {
+        if (net <= 0) continue;
+        add("probe" + std::to_string(probeIndex), netName(net), "узел", probeColors[probeIndex % 5], net, true);
+        ++probeIndex;
+    }
+}
+
+void App::evaluateNetlistStep(bool initial) {
+    if (!initial) {
+        for (SignalDef& signal : signals) signal.prev = signal.now;
+    }
+    bool clk = false;
+    bool reset = false;
+    bool nmi = true;
+    int pa = 0;
+    applyScenarioInputs(step, clk, reset, nmi, pa);
+    netSim.setInputs(clk, reset, nmi, pa);
+    netSim.step();
+    const netsim::Stats& stats = netSim.stats();
+    for (std::size_t i = 0; i < signals.size(); ++i) {
+        SignalDef& signal = signals[i];
+        const int net = i < netSignalNets.size() ? netSignalNets[i] : 0;
+        const LogicVal value = net > 0 ? logicFromNetValue(netSim.netValue(net)) : LogicVal::HighZ;
+        signal.now = value;
+        signal.history.push_back(value);
+        if (initial) signal.prev = value;
+    }
+    previousClk = clk ? LogicVal::One : LogicVal::Zero;
+    settled = stats.settled;
+    conflicts = stats.conflicts;
+    lastChanges = stats.changes;
+}
+
+void App::resetNetlistSimulation(bool preRoll) {
+    running = false;
+    runAccum = 0.0f;
+    step = 0;
+    conflicts = 0;
+    lastChanges = 0;
+    settled = true;
+    for (SignalDef& signal : signals) {
+        signal.now = LogicVal::HighZ;
+        signal.prev = LogicVal::HighZ;
+        signal.history.clear();
+    }
+    netSim.reset();
+    evaluateNetlistStep(true);
+    if (preRoll) {
+        while (step < 42) stepSim();
+    }
+}
+
+void App::configureNetlistProbes() {
+    if (!gdsExtractionDone) return;
+    if (netSim.netCount() <= 0) return;
+    const int count = netSim.netCount();
+
+    std::vector<int> terminalCount((std::size_t)count + 1, 0);
+    std::vector<int> gateCount((std::size_t)count + 1, 0);
+    for (const netlist::Net& net : gdsExtraction.nets) {
+        if (net.id <= 0 || net.id > count) continue;
+        terminalCount[(std::size_t)net.id] = net.terminalCount;
+        gateCount[(std::size_t)net.id] = net.gateCount;
+    }
+
+    // Run a short trial through the first reset/PA/NMI events and prefer
+    // nodes that actually toggle late in that run.  This avoids monitors that
+    // are structurally large but completely static.
+    netSim.reset();
+    std::vector<uint8_t> previous((std::size_t)count + 1, 2);
+    std::vector<int> transitionsAll((std::size_t)count + 1, 0);
+    std::vector<int> transitionsLate((std::size_t)count + 1, 0);
+    std::vector<int> transitionsVisible((std::size_t)count + 1, 0);
+    bool havePrevious = false;
+    constexpr int kTrialEnd = 56;
+    constexpr int kLateStart = 30;
+    for (int at = 0; at <= kTrialEnd; ++at) {
+        bool clk = false, reset = false, nmi = true;
+        int pa = 0;
+        applyScenarioInputs(at, clk, reset, nmi, pa);
+        netSim.setInputs(clk, reset, nmi, pa);
+        netSim.step();
+        for (int net = 1; net <= count; ++net) {
+            const uint8_t value = (uint8_t)netSim.netValue(net);
+            if (havePrevious && previous[(std::size_t)net] != value) {
+                ++transitionsAll[(std::size_t)net];
+                if (at >= kLateStart) ++transitionsLate[(std::size_t)net];
+                if (at >= 34 && at <= 42) ++transitionsVisible[(std::size_t)net];
+            }
+            previous[(std::size_t)net] = value;
+        }
+        havePrevious = true;
+    }
+    netSim.reset();
+
+    std::vector<int> excluded;
+    excluded.push_back(netMapping.vddNet);
+    excluded.push_back(netMapping.vssNet);
+    excluded.push_back(netMapping.clkNet);
+    excluded.push_back(netMapping.resetNet);
+    excluded.push_back(netMapping.nmiNet);
+    for (int net : netMapping.busNets) excluded.push_back(net);
+    auto excludedNet = [&](int net) {
+        return net <= 0 || std::find(excluded.begin(), excluded.end(), net) != excluded.end();
+    };
+
+    auto pick = [&](const std::vector<int>& transitions, std::vector<int>& chosen) {
+        std::vector<int> ids;
+        for (int net = 1; net <= count; ++net) {
+            if (excludedNet(net)) continue;
+            if (transitions[(std::size_t)net] <= 0) continue;
+            ids.push_back(net);
+        }
+        std::sort(ids.begin(), ids.end(), [&](int a, int b) {
+            const int ta = transitions[(std::size_t)a];
+            const int tb = transitions[(std::size_t)b];
+            if (ta != tb) return ta > tb;
+            const int sa = terminalCount[(std::size_t)a] + gateCount[(std::size_t)a];
+            const int sb = terminalCount[(std::size_t)b] + gateCount[(std::size_t)b];
+            if (sa != sb) return sa > sb;
+            return a < b;
+        });
+        for (int net : ids) {
+            if (chosen.size() >= netMapping.probeNets.size()) break;
+            if (std::find(chosen.begin(), chosen.end(), net) != chosen.end()) continue;
+            chosen.push_back(net);
+        }
+    };
+
+    std::vector<int> chosen;
+    pick(transitionsVisible, chosen);
+    if (chosen.empty()) pick(transitionsLate, chosen);
+    if (chosen.empty()) pick(transitionsAll, chosen);
+    const std::array<int, 5> fallback = netMapping.probeNets;
+    for (int net : fallback) {
+        if (chosen.size() >= netMapping.probeNets.size()) break;
+        if (excludedNet(net)) continue;
+        if (std::find(chosen.begin(), chosen.end(), net) != chosen.end()) continue;
+        chosen.push_back(net);
+    }
+
+    netMapping.probeNets.fill(0);
+    for (std::size_t i = 0; i < chosen.size() && i < netMapping.probeNets.size(); ++i) {
+        netMapping.probeNets[i] = chosen[i];
+    }
+    netlistProbesChosen = true;
+}
+
+bool App::startNetlistSimulation(std::string& error) {
+    error.clear();
+    if (!netlistSimulationReady()) {
+        error = "Сначала извлеките нетлист для открытого GDS.";
+        return false;
+    }
+    if (netSimActive) return true;
+
+    std::string configureError;
+    if (!netSim.configure(gdsExtraction, netMapping, configureError)) {
+        error = configureError;
+        return false;
+    }
+    netMapping = netSim.mapping();
+    netlistProbesChosen = false;
+    configureNetlistProbes();
+    saveDemoSimulationState();
+    buildNetlistSignals();
+    netSimActive = true;
+    netSimConfigured = true;
+    resetNetlistSimulation(true);
+    return true;
+}
+
+bool App::applyNetlistMapping(const netsim::Mapping& mapping, std::string& error) {
+    error.clear();
+    if (!gdsExtractionDone) {
+        error = "Нет извлечённого нетлиста.";
+        return false;
+    }
+    netsim::Simulator candidate;
+    std::string configureError;
+    if (!candidate.configure(gdsExtraction, mapping, configureError)) {
+        error = configureError;
+        return false;
+    }
+    if (!netSimActive) {
+        netMapping = candidate.mapping();
+        netMappingDraft = netMapping;
+        netlistProbesChosen = false;
+        netSimConfigured = false;
+        return true;
+    }
+    netSim = std::move(candidate);
+    netMapping = netSim.mapping();
+    netlistProbesChosen = false;
+    configureNetlistProbes();
+    netMappingDraft = netMapping;
+    buildNetlistSignals();
+    resetNetlistSimulation(true);
+    netSimConfigured = true;
+    return true;
+}
