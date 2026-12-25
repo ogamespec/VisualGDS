@@ -68,7 +68,7 @@ struct LayerStat {
 
 struct ConvertStats {
     int polygons = 0;
-    int angleCount = 0;
+    int angleCount = 0; // written edges that are neither horizontal nor vertical
     int layers = 0;
     int sources = 0;
     int colorGroups = 0;

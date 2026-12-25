@@ -125,6 +125,7 @@ struct WizardSource {
     int datatype = 0;
     uint32_t color = 0xFFC857;
     bool isPattern = false;
+    bool buriedContacts = false; // via mask holding poly-diffusion contacts: colors are not power marks
     int polygonCount = 0;
     int width = 0;
     int height = 0;

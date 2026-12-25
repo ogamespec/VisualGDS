@@ -106,9 +106,11 @@ ModalKind parseModal(const std::string& value) {
 
 struct ScriptEvent {
     int frame = 0;
-    int type = 0; // 0 = move, 1 = button down, 2 = button up
+    int type = 0;   // 0 = move, 1 = button down, 2 = button up, 3 = wheel
     float x = 0.0f;
     float y = 0.0f;
+    float wheel = 0.0f;
+    int button = 0; // 0 = left, 1 = right
 };
 
 struct UiScript {
@@ -128,8 +130,11 @@ void applyLayerFilter(App& app, const std::string& spec) {
         const int layer = std::atoi(item.c_str());
         const int datatype = slash == std::string::npos ? 0 : std::atoi(item.c_str() + slash + 1);
         for (int slot = 0; slot < (int)kLayers.size(); ++slot) {
-            if (gdsview::kLayerNumbers[(size_t)slot] != layer) continue;
-            if (slash != std::string::npos && gdsview::kLayerDatatypes[(size_t)slot] != datatype) continue;
+            if (slash == std::string::npos) {
+                if (gdsview::kLayerNumbers[(size_t)slot] != layer) continue;
+            } else if (!gdsview::slotTakes(slot, layer, datatype)) {
+                continue;
+            }
             keep[(size_t)slot] = true;
         }
         if (end == std::string::npos) break;
@@ -154,6 +159,30 @@ UiScript parseUiScript(const std::string& source) {
                 script.events.push_back({cursor, 1, x, y});
                 script.events.push_back({cursor + 1, 2, x, y});
                 cursor += 3;
+            }
+        } else if (token.rfind("wheel:", 0) == 0) {
+            script.events.push_back({cursor, 3, 0.0f, 0.0f, (float)std::atof(token.substr(6).c_str())});
+            cursor += 2;
+        } else if (token.rfind("move:", 0) == 0) {
+            const size_t comma = token.find(',', 5);
+            if (comma != std::string::npos) {
+                script.events.push_back({cursor, 0, (float)std::atof(token.substr(5, comma - 5).c_str()),
+                                         (float)std::atof(token.substr(comma + 1).c_str())});
+                cursor += 1;
+            }
+        } else if (token.rfind("rdown:", 0) == 0) {
+            const size_t comma = token.find(',', 6);
+            if (comma != std::string::npos) {
+                script.events.push_back({cursor, 1, (float)std::atof(token.substr(6, comma - 6).c_str()),
+                                         (float)std::atof(token.substr(comma + 1).c_str()), 0.0f, 1});
+                cursor += 2;
+            }
+        } else if (token.rfind("rup:", 0) == 0) {
+            const size_t comma = token.find(',', 4);
+            if (comma != std::string::npos) {
+                script.events.push_back({cursor, 2, (float)std::atof(token.substr(4, comma - 4).c_str()),
+                                         (float)std::atof(token.substr(comma + 1).c_str()), 0.0f, 1});
+                cursor += 2;
             }
         } else if (token.rfind("wait:", 0) == 0) {
             cursor += std::max(1, std::atoi(token.substr(5).c_str()));
@@ -323,8 +352,9 @@ int main(int argc, char** argv) {
                     scriptHasPosition = true;
                 }
                 if (scriptHasPosition) io.AddMousePosEvent(scriptPosition.x, scriptPosition.y);
-                if (ev.type == 1) io.AddMouseButtonEvent(0, true);
-                if (ev.type == 2) io.AddMouseButtonEvent(0, false);
+                if (ev.type == 1) io.AddMouseButtonEvent(ev.button, true);
+                if (ev.type == 2) io.AddMouseButtonEvent(ev.button, false);
+                if (ev.type == 3) io.AddMouseWheelEvent(0.0f, ev.wheel);
             }
             if (scriptHasPosition) io.AddMousePosEvent(scriptPosition.x, scriptPosition.y);
         }

@@ -12,9 +12,17 @@ namespace gdsview {
 // Order matches kLayers in app.cpp: labels, modules, vias, metal, poly,
 // pockets, diffusion, metal2, metal3, vias2, vdd, gnd. A polygon lands in a
 // slot only when both its layer and datatype match (power rails share the
-// metal layer number and differ by datatype).
+// metal layer number and differ by datatype). The via slots also take the
+// color-coded power vias the converter writes with datatype 1 (VDD) and 2
+// (GND): they have no slots of their own.
 inline constexpr std::array<int, 12> kLayerNumbers = {10, 11, 6, 5, 4, 2, 1, 7, 9, 8, 5, 5};
 inline constexpr std::array<int, 12> kLayerDatatypes = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2};
+
+inline bool slotTakes(int slot, int layer, int datatype) {
+    if (layer != kLayerNumbers[(size_t)slot]) return false;
+    if (datatype == kLayerDatatypes[(size_t)slot]) return true;
+    return (layer == 6 || layer == 8) && (datatype == 1 || datatype == 2);
+}
 
 struct Preview {
     int width = 0;

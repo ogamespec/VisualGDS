@@ -465,8 +465,9 @@ void drawGdsCanvas(UI& ui, Rect body) {
         }
         if (panning) {
             const ImVec2 delta = ImGui::GetIO().MouseDelta;
+            // The canvas follows the cursor: dragging up moves the content up.
             state.centerX -= (double)delta.x * view.nmPerPixel / die.widthNm;
-            state.centerY += (double)delta.y * view.nmPerPixel / die.heightNm;
+            state.centerY -= (double)delta.y * view.nmPerPixel / die.heightNm;
         }
         if (wheel != 0.0f || panning) view = computeGdsView(app, *ui.res, layout, die, body);
     }

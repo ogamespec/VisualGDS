@@ -1,5 +1,6 @@
 #include "app.h"
 #include "gds.h"
+#include "gds_keyhole.h"
 #include "gds_view.h"
 #include "netlist_sim.h"
 #include "pixel_raster.h"
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -255,6 +257,151 @@ int testPixelRaster() {
     return failures;
 }
 
+// ---- keyhole cuts on pixel outlines ----------------------------------------
+
+// A mask of axis-aligned rectangles goes through the Clipper tree and the
+// keyhole join in the units of the converter (one mask pixel = 100 dbu, the
+// 6502 and T34VG1 pitch), so a 1 dbu sliver is representable. Every vertex
+// must stay on the pixel grid and no edge may be diagonal: a diagonal cut has
+// zero width, so the area stays exact, but polygon viewers draw it as a bevel
+// across the shape (the chamfers seen on the 6502 diffusion). Area and pixel
+// coverage are checked as well, so a cut that opens a sliver fails too.
+int checkKeyholeMask(const std::vector<uint8_t>& mask, int width, int height, const char* label, int& failures) {
+    constexpr int64_t kStep = 100;
+    Clipper2Lib::Paths64 squares;
+    long long inside = 0;
+    for (int row = 0; row < height; ++row) {
+        for (int col = 0; col < width; ++col) {
+            if (!mask[(size_t)row * (size_t)width + (size_t)col]) continue;
+            ++inside;
+            const int64_t y = (int64_t)(height - 1 - row) * kStep; // Clipper is y-up, mask rows run downwards
+            const int64_t x = (int64_t)col * kStep;
+            squares.push_back(Clipper2Lib::MakePath({x, y, x + kStep, y, x + kStep, y + kStep, x, y + kStep}));
+        }
+    }
+    Clipper2Lib::Clipper64 clipper;
+    clipper.AddSubject(squares);
+    Clipper2Lib::PolyTree64 tree;
+    clipper.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::NonZero, tree);
+    Clipper2Lib::Paths64 solution;
+    if (!gds::keyholePolyTree(tree, solution, kStep)) {
+        ++failures;
+        std::fprintf(stderr, "keyhole %s: keyholePolyTree failed\n", label);
+        return 1;
+    }
+    int bad = 0;
+    long long area = 0;
+    for (const Clipper2Lib::Path64& path : solution) {
+        long long twice = 0;
+        for (size_t i = 0; i < path.size(); ++i) {
+            const Clipper2Lib::Point64& a = path[i];
+            const Clipper2Lib::Point64& b = path[(i + 1) % path.size()];
+            if (a.x % kStep != 0 || a.y % kStep != 0) {
+                if (bad < 5) {
+                    std::fprintf(stderr, "  keyhole %s: vertex (%lld,%lld) is off the pixel grid\n", label,
+                                 (long long)a.x, (long long)a.y);
+                }
+                ++bad;
+            }
+            if (a.x != b.x && a.y != b.y) {
+                if (bad < 5) {
+                    std::fprintf(stderr, "  keyhole %s: diagonal edge (%lld,%lld)-(%lld,%lld)\n", label,
+                                 (long long)a.x, (long long)a.y, (long long)b.x, (long long)b.y);
+                }
+                ++bad;
+            }
+            twice += a.x * b.y - b.x * a.y;
+        }
+        area += ((twice < 0 ? -twice : twice) + 1) / 2;
+    }
+    // Every outer contour, islands inside holes included, becomes a boundary.
+    int outers = 0;
+    std::function<void(const Clipper2Lib::PolyPath64&)> countOuters =
+        [&](const Clipper2Lib::PolyPath64& parent) {
+            for (const auto& child : parent) {
+                if (!child->IsHole()) ++outers;
+                countOuters(*child);
+            }
+        };
+    countOuters(tree);
+    if ((int)solution.size() != outers) {
+        std::fprintf(stderr, "  keyhole %s: %d boundaries for %d outer contours\n", label, (int)solution.size(), outers);
+        ++bad;
+    }
+    if (area != inside * kStep * kStep) {
+        std::fprintf(stderr, "  keyhole %s: area %lld dbu^2, mask has %lld\n", label, area, inside * kStep * kStep);
+        ++bad;
+    }
+    std::vector<gdsio::Polygon> polygons;
+    for (const Clipper2Lib::Path64& path : solution) {
+        gdsio::Polygon polygon;
+        polygon.layer = 1;
+        for (const Clipper2Lib::Point64& p : path) polygon.points.push_back({(double)p.x, (double)p.y});
+        polygons.push_back(std::move(polygon));
+    }
+    pixel::Scene scene;
+    scene.setDbuToNm(1.0);
+    scene.setLayer(0, std::move(polygons));
+    const pixel::View view{0.0, (double)height * (double)kStep, (double)kStep, width, height};
+    std::vector<uint8_t> coverage;
+    scene.coverage(0, view, coverage);
+    long long badPixels = 0;
+    for (size_t i = 0; i < mask.size(); ++i) {
+        if (coverage[i] != mask[i] * 255u) ++badPixels;
+    }
+    if (badPixels != 0) {
+        std::fprintf(stderr, "  keyhole %s: coverage differs in %lld pixels\n", label, badPixels);
+        ++bad;
+    }
+    if (bad != 0) ++failures;
+    return bad;
+}
+
+int testKeyholeGeometry() {
+    int failures = 0;
+    // The 6502 diffusion motif: slots inside a block, notches in its bottom edge.
+    {
+        const char* rows[] = {
+            "11111111111111111111",
+            "11100011110001111111",
+            "11111111111111111111",
+            "11100011110001111001",
+            "11101110111000111101",
+        };
+        const int width = 20, height = 5;
+        std::vector<uint8_t> mask;
+        for (int row = 0; row < height; ++row) {
+            for (int col = 0; col < width; ++col) mask.push_back(rows[row][col] == '1' ? 1 : 0);
+        }
+        checkKeyholeMask(mask, width, height, "6502 motif", failures);
+    }
+    std::mt19937 rng(20261225u);
+    for (int test = 0; test < 150; ++test) {
+        const int width = 12 + (int)(rng() % 30);
+        const int height = 10 + (int)(rng() % 24);
+        std::vector<uint8_t> mask((size_t)width * (size_t)height, 0);
+        auto rectangle = [&](bool fill) {
+            int x0 = (int)(rng() % (unsigned)width), x1 = (int)(rng() % (unsigned)width);
+            int y0 = (int)(rng() % (unsigned)height), y1 = (int)(rng() % (unsigned)height);
+            if (x0 > x1) std::swap(x0, x1);
+            if (y0 > y1) std::swap(y0, y1);
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) mask[(size_t)y * (size_t)width + (size_t)x] = fill ? 1 : 0;
+            }
+        };
+        // A body to punch holes into, then random fills and clears.
+        if (test % 3 != 2) {
+            for (auto& cell : mask) cell = 1;
+            mask[0] = 0; // keep the border open so the body is not the whole image
+        }
+        const int shapes = 6 + (int)(rng() % 16);
+        for (int s = 0; s < shapes; ++s) rectangle((s % 4) != 1);
+        checkKeyholeMask(mask, width, height, "random", failures);
+    }
+    if (failures == 0) std::fprintf(stderr, "keyhole: 6502 motif + 150 random Manhattan masks: cuts axis-aligned, area and coverage exact\n");
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -439,6 +586,10 @@ int main() {
         const int failures = testPixelRaster();
         if (failures != 0) return 22;
     }
+    {
+        const int failures = testKeyholeGeometry();
+        if (failures != 0) return 25;
+    }
 
     // Pixel-exact conversion: every source mask rasterized back from the GDS
     // on its own pixel grid must equal the PNG foreground pixel for pixel.
@@ -496,6 +647,33 @@ int main() {
         }
         std::fprintf(stderr, "pixel check (mask pixels differing from GDS): %s\n", report.c_str());
         if (checked != 0) return 23;
+
+        // Exact outlines are pixel outlines: every vertex sits on the mask
+        // grid and no edge is diagonal.
+        const double dbuPerPixel = convertOptions.micrometerPerPixel * 1000.0 / dbuNm;
+        long long offGrid = 0, diagonals = 0;
+        for (const gdsio::Polygon& polygon : library.polygons) {
+            for (size_t i = 0; i < polygon.points.size(); ++i) {
+                const gdsio::Point& a = polygon.points[i];
+                const gdsio::Point& b = polygon.points[(i + 1) % polygon.points.size()];
+                if (std::fmod(a.x, dbuPerPixel) != 0.0 || std::fmod(a.y, dbuPerPixel) != 0.0) {
+                    if (offGrid < 5) {
+                        std::fprintf(stderr, "  layer %d/%d vertex (%.10g, %.10g) is off the pixel grid\n", polygon.layer,
+                                     polygon.datatype, a.x, a.y);
+                    }
+                    ++offGrid;
+                }
+                if (a.x != b.x && a.y != b.y) {
+                    if (diagonals < 5) {
+                        std::fprintf(stderr, "  layer %d/%d diagonal edge (%.10g, %.10g)-(%.10g, %.10g)\n", polygon.layer,
+                                     polygon.datatype, a.x, a.y, b.x, b.y);
+                    }
+                    ++diagonals;
+                }
+            }
+        }
+        std::fprintf(stderr, "geometry check (off-grid vertices, diagonal edges): %lld, %lld\n", offGrid, diagonals);
+        if (offGrid != 0 || diagonals != 0) return 24;
 
         // Rebuild cost of the whole converted layout in a 1180x850 viewport.
         const auto start = std::chrono::steady_clock::now();

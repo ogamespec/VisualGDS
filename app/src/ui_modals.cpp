@@ -633,14 +633,12 @@ static void drawWizardModal(UI& ui) {
     } else if (app.wizardDone) {
         ui.icon(Icon::CheckCircle, {note.x + 11.0f, note.y + 9.0f, 14.0f, 14.0f}, th.chipGreenFg, 1.5f);
         std::string text;
-        if (app.wizardSkipped > 0) {
-            text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов, " +
-                   std::to_string(app.wizardAngleCount) + " контуров 45°, пропущено " +
-                   std::to_string(app.wizardSkipped) + ".";
-        } else {
-            text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов, " +
-                   std::to_string(app.wizardAngleCount) + " контуров 45°.";
+        text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов";
+        if (app.wizardAngleCount > 0) {
+            text += ", диагональных рёбер " + std::to_string(app.wizardAngleCount);
         }
+        if (app.wizardSkipped > 0) text += ", пропущено " + std::to_string(app.wizardSkipped);
+        text += ".";
         if (app.wizardVddVias > 0 || app.wizardGndVias > 0) {
             text += "  ·  виасы по цвету: VDD " + std::to_string(app.wizardVddVias) +
                     ", GND " + std::to_string(app.wizardGndVias);

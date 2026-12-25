@@ -406,15 +406,14 @@ std::size_t cleanPath(Path64& path) {
     return path.size();
 }
 
-bool pathHasDiagonal(const Path64& path) {
+size_t countDiagonalEdges(const Path64& path) {
+    size_t count = 0;
     for (size_t i = 0; i < path.size(); ++i) {
         const Point64& a = path[i];
         const Point64& b = path[(i + 1) % path.size()];
-        const double dx = std::fabs((double)(b.x - a.x));
-        const double dy = std::fabs((double)(b.y - a.y));
-        if (dx > 1.5 && dy > 1.5 && std::fabs(dx - dy) <= 0.22 * std::max(dx, dy)) return true;
+        if (a.x != b.x && a.y != b.y) ++count;
     }
-    return false;
+    return count;
 }
 
 // The XY record of a BOUNDARY holds at most 8190 coordinate pairs including
@@ -825,6 +824,10 @@ bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, s
     source.height = info.height;
     source.color = info.dominantColor;
     source.isPattern = std::strncmp(source.type.c_str(), "Виас", 8) == 0;
+    // A buried-contact mask (poly to diffusion) is a via layer too, but its
+    // colors are the drawing convention of the recovered masks, not power.
+    source.buriedContacts =
+        source.isPattern && lowercaseAscii(source.fileName).find("buried") != std::string::npos;
     return true;
 }
 
@@ -949,7 +952,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         // mark power vias red (VDD) and ground vias green (GND); every other
         // color stays on the source datatype.
         auto groupDatatype = [&](int group) {
-            if (!source.isPattern) return source.datatype;
+            if (!source.isPattern || source.buriedContacts) return source.datatype;
             const std::array<int, 3>& c = raster.groupColors[(size_t)group];
             if (c[0] > c[1] + 45 && c[0] > c[2] + 45) return 1;  // red → VDD
             if (c[1] > c[0] + 45 && c[1] > c[2] + 45) return 2;  // green → GND
@@ -1039,7 +1042,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                     ++stats.polygons;
                     ++layerStat.polygons;
                     layerStat.vertices += (long long)piece.size();
-                    if (pathHasDiagonal(piece)) ++stats.angleCount;
+                    stats.angleCount += (int)countDiagonalEdges(piece);
                     if (source.isPattern && datatype == 1) ++stats.vddVias;
                     if (source.isPattern && datatype == 2) ++stats.gndVias;
                     usedLayers.insert(source.level);

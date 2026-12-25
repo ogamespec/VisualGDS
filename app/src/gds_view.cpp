@@ -42,8 +42,7 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
     for (const gdsio::Polygon& polygon : library.polygons) {
         allLayers.insert(polygon.layer);
         for (int slot = 0; slot < 12; ++slot) {
-            if (polygon.layer == kLayerNumbers[(size_t)slot] &&
-                polygon.datatype == kLayerDatatypes[(size_t)slot]) {
+            if (slotTakes(slot, polygon.layer, polygon.datatype)) {
                 bySlot[(size_t)slot].push_back(&polygon);
                 break;
             }
@@ -54,8 +53,7 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
     for (const gdsio::Polygon& polygon : library.polygons) {
         bool matched = false;
         for (int slot = 0; slot < 12; ++slot) {
-            if (polygon.layer == kLayerNumbers[(size_t)slot] &&
-                polygon.datatype == kLayerDatatypes[(size_t)slot]) {
+            if (slotTakes(slot, polygon.layer, polygon.datatype)) {
                 matched = true;
                 break;
             }

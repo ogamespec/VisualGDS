@@ -33,9 +33,9 @@ foreach ($set in $sets) {
     continue
   }
   $output = Join-Path $OutputDirectory ($set.Name + ".gds")
-  $arguments = @("--input", $set.Input, "--output", $output)
+  $arguments = @("--input", $set.Input, "--output", $output, "--verify")
   if (-not $PhysicalOnly) { $arguments += "--include-aux" }
   Write-Host "Converting $($set.Name) ..."
   & $Converter @arguments
-  if ($LASTEXITCODE -ne 0) { throw "Conversion failed for $($set.Name)" }
+  if ($LASTEXITCODE -ne 0) { throw "Conversion or pixel verification failed for $($set.Name) (exit code $LASTEXITCODE)" }
 }

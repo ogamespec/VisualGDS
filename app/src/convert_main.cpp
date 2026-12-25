@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -134,31 +135,91 @@ int verifyPixelExact(const std::filesystem::path& gdsPath, const std::vector<Wiz
     }
     const double dbuNm = library.dbuMeters * 1e9;
     const double pitchNm = (double)std::llround(options.micrometerPerPixel * 1000.0);
-    int failing = 0;
+    // Every source owns a set of (layer, datatype) pairs: its own pair and, for
+    // colored via patterns, datatypes 1 and 2 (red = VDD, green = GND). Sources
+    // with the same set (auxiliary latches and regions both go to 11/0) share
+    // the polygons, so their masks are verified together against the union.
+    struct Group {
+        std::vector<std::pair<int, int>> keys;
+        std::vector<const WizardSource*> sources;
+        bool ambiguous = false;
+    };
+    std::vector<Group> groups;
     for (const WizardSource& source : sources) {
-        // Several masks may share a layer number (metal 5/0, VDD 5/1, GND
-        // 5/2): then only the source's own datatypes belong to it. Colored
-        // via patterns also carry datatype 1/2 for red and green vias.
-        const bool sharedLayer = std::count_if(sources.begin(), sources.end(), [&](const WizardSource& other) {
-                                      return other.level == source.level;
-                                  }) > 1;
-        auto belongs = [&](const gdsio::Polygon& polygon) {
-            if (polygon.layer != source.level) return false;
-            if (!sharedLayer) return true;
-            if (source.isPattern) return polygon.datatype == source.datatype || polygon.datatype == 1 || polygon.datatype == 2;
-            return polygon.datatype == source.datatype;
-        };
-        std::vector<uint8_t> mask;
-        int width = 0, height = 0;
-        std::string maskError;
-        if (!gds::loadMaskBinary(source.path, options, mask, width, height, maskError)) {
-            std::cout << "  " << source.fileName << ": проверка невозможна: " << maskError << "\n";
-            ++failing;
-            continue;
+        std::vector<std::pair<int, int>> keys;
+        keys.emplace_back(source.level, source.datatype);
+        if (source.isPattern) {
+            keys.emplace_back(source.level, 1);
+            keys.emplace_back(source.level, 2);
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        auto it = std::find_if(groups.begin(), groups.end(),
+                               [&](const Group& other) { return other.keys == keys; });
+        if (it == groups.end()) {
+            Group group;
+            group.keys = std::move(keys);
+            group.sources.push_back(&source);
+            groups.push_back(std::move(group));
+        } else {
+            it->sources.push_back(&source);
+        }
+    }
+    for (size_t i = 0; i < groups.size(); ++i) {
+        for (size_t j = i + 1; j < groups.size(); ++j) {
+            for (const auto& key : groups[i].keys) {
+                if (std::find(groups[j].keys.begin(), groups[j].keys.end(), key) != groups[j].keys.end()) {
+                    groups[i].ambiguous = groups[j].ambiguous = true;
+                }
+            }
+        }
+    }
+    int failing = 0;
+    for (const Group& group : groups) {
+        std::string names;
+        for (const WizardSource* source : group.sources) {
+            if (!names.empty()) names += " + ";
+            names += source->fileName;
         }
         std::vector<gdsio::Polygon> polygons;
         for (const gdsio::Polygon& polygon : library.polygons) {
-            if (belongs(polygon)) polygons.push_back(polygon);
+            const std::pair<int, int> key(polygon.layer, polygon.datatype);
+            if (std::find(group.keys.begin(), group.keys.end(), key) != group.keys.end()) {
+                polygons.push_back(polygon);
+            }
+        }
+        std::vector<uint8_t> mask;
+        int width = 0, height = 0;
+        bool loaded = true;
+        for (const WizardSource* source : group.sources) {
+            std::vector<uint8_t> sourceMask;
+            int sourceWidth = 0, sourceHeight = 0;
+            std::string maskError;
+            if (!gds::loadMaskBinary(source->path, options, sourceMask, sourceWidth, sourceHeight, maskError)) {
+                std::cout << "  " << names << ": проверка невозможна: " << maskError << "\n";
+                ++failing;
+                loaded = false;
+                break;
+            }
+            if (mask.empty()) {
+                width = sourceWidth;
+                height = sourceHeight;
+                mask = std::move(sourceMask);
+            } else if (sourceWidth != width || sourceHeight != height) {
+                std::cout << "  " << names << ": проверка невозможна: размеры масок различаются\n";
+                ++failing;
+                loaded = false;
+                break;
+            } else {
+                for (size_t i = 0; i < mask.size(); ++i) mask[i] = (uint8_t)(mask[i] | sourceMask[i]);
+            }
+        }
+        if (!loaded) continue;
+        if (group.ambiguous) {
+            std::cout << "  " << names << ": проверка невозможна: слой " << group.keys.front().first << "/"
+                      << group.keys.front().second << " записывается источниками с разным набором datatype\n";
+            ++failing;
+            continue;
         }
         pixel::Scene scene;
         scene.setDbuToNm(dbuNm);
@@ -180,7 +241,7 @@ int verifyPixelExact(const std::filesystem::path& gdsPath, const std::vector<Wiz
                 if (actual[col] != expected[col] * 255u) ++different;
             }
         }
-        std::cout << "  " << source.fileName << ": " << (different == 0 ? "пиксельная точность подтверждена" :
+        std::cout << "  " << names << ": " << (different == 0 ? "пиксельная точность подтверждена" :
                   "ОТЛИЧАЕТСЯ пикселей") << " (" << different << " из " << (long long)width * height << ")\n";
         if (different != 0) ++failing;
     }
@@ -269,7 +330,7 @@ int main(int argc, char** argv) {
     const bool ok = gds::convertSourcesToGds(sources, args.output, stats, options);
     std::cout << "Источников: " << sources.size() << ", цветовых групп: " << stats.colorGroups
               << ", слоёв: " << stats.layers << ", полигонов: " << stats.polygons
-              << ", 45°-контуров: " << stats.angleCount << ", пропущено: " << stats.skipped << "\n";
+              << ", диагональных рёбер: " << stats.angleCount << ", пропущено: " << stats.skipped << "\n";
     if (stats.vddVias > 0 || stats.gndVias > 0) {
         std::cout << "  Виасы по цвету: VDD " << stats.vddVias << " (красные, datatype 1), GND "
                   << stats.gndVias << " (зелёные, datatype 2)\n";

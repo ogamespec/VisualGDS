@@ -161,7 +161,8 @@ build\VisualGDS.exe --open-gds converted\6502.gds
 - 12 слотов слоёв, как у конвертера: GDS 1 — diffusion, 2 — pockets/well,
   4 — poly, 5/0 — metal 1, 6 — vias, 7 — metal 2, 8 — vias 2, 9 — metal 3,
   10 — labels, 11 — modules/regions/latches, а также шины питания на том же
-  слое металла по подтипу (datatype): 5/1 — VDD, 5/2 — GND;
+  слое металла по подтипу (datatype): 5/1 — VDD, 5/2 — GND; цветные виасы
+  питания (6/1, 6/2, 8/1, 8/2) показываются в слоте своего слоя виасов;
   напротив каждого слоя — количество полигонов, видимость переключается
   чекбоксом;
 - масштабирование колесом мыши, панорама правой кнопкой, кнопка **«Вписать»**;
@@ -290,14 +291,15 @@ SPICE; нет аналоговых напряжений, точных задер
 мастера приложения и из командной строки:
 
 ```powershell
-build\VisualGDSConvert.exe --input C:\Work\dmgcpu\imgstore\topo --output converted\sm83.gds --include-aux
-build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\2A03G --output converted\2A03G.gds --include-aux
-build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\2C02G --output converted\2C02G.gds --include-aux
-build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\6502 --output converted\6502.gds --include-aux
+build\VisualGDSConvert.exe --input C:\Work\dmgcpu\imgstore\topo --output converted\sm83.gds --include-aux --verify
+build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\2A03G --output converted\2A03G.gds --include-aux --verify
+build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\2C02G --output converted\2C02G.gds --include-aux --verify
+build\VisualGDSConvert.exe --input C:\Work\breaks\Topo\6502 --output converted\6502.gds --include-aux --verify
 ```
 
-`tools\convert_all_masks.ps1` пересобирает сразу все четыре примера, а с
-параметром `-PhysicalOnly` — без вспомогательных слоёв. Готовые результаты
+`tools\convert_all_masks.ps1` пересобирает сразу все четыре примера с
+пиксельной проверкой, а с параметром `-PhysicalOnly` — без вспомогательных
+слоёв. Готовые результаты
 лежат в [converted\README.md](converted/README.md).
 
 В мастере приложения кнопка «Добавить PNG» открывает мультивыбор
@@ -339,13 +341,18 @@ CLI.
 - у виасов делит группы ещё и по роли питания: красные группы пишутся как
   datatype 1 (VDD), зелёные — как datatype 2 (GND), остальные — как 6/0. Это
   сохраняет семантику «цветной виас = шина питания», даже если слои vdd/gnd
-  в масках не нарисованы;
+  в масках не нарисованы. Маска buried-контактов (`*buried*` в имени файла)
+  — исключение: это контакты poly–диффузия, их цвет относится к условностям
+  восстановленных масок, поэтому вся маска пишется как 6/0;
 - конвертирует до 8 цветовых групп на файл; для вспомогательных слоёв
   (`labels`, `modules`, `regions`, `latches`) группы объединяются;
 - сохраняет отверстия: контуры объединяются Clipper2 с even-odd правилом,
   затем к отверстиям строятся keyhole-разрезы (GDSII не умеет отдельные
-  внутренние контуры); разрез имеет нулевую ширину и идёт по узлам сетки, так
-  что площадь контура равна в точности «внешний контур минус отверстия»;
+  внутренние контуры); разрез имеет нулевую ширину, прямой и идёт по узлам
+  сетки, так что площадь контура равна в точности «внешний контур минус
+  отверстия», а в сторонних просмотрщиках контур очерчивает пиксели маски
+  без диагональных «скосов»; число непрямоугольных рёбер печатается в сводке
+  («диагональных рёбер»), при точной конвертации оно равно нулю;
 - контуры длиннее лимита GDSII (8190 вершин в BOUNDARY) режутся прямыми
   разрезами по сетке на части того же объединения — длинные шины VDD/GND
   попадают в файл целиком, а не пропадают;
@@ -356,7 +363,8 @@ CLI.
   связность);
 - `--verify` после записи читает GDS обратно, растрирует каждый слой на сетке
   своего PNG и сверяет с маской пиксель в пиксель (код возврата 5, если есть
-  расхождения);
+  расхождения); маски, записываемые в один слой и подтип (например, `latches`
+  и `regions` в 11/0), проверяются совместно по объединению;
 - переворачивает изображение по Y (GDSII использует ось Y вверх);
 - пишет плоскую ячейку `TOP`; один исходный файл даёт один GDS-слой.
 
