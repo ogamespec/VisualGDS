@@ -281,8 +281,8 @@ namespace {
 
 // Layer opacity on the GDS canvas; power planes are semi-transparent so the
 // signal metal beneath stays readable.
-constexpr float kGdsOpacity[12] = {0.90f, 0.20f, 1.0f, 1.0f, 1.0f, 0.26f, 1.0f, 1.0f, 1.0f, 1.0f, 0.60f,
-                                   0.60f};
+constexpr float kGdsOpacity[13] = {0.90f, 0.20f, 1.0f, 1.0f, 1.0f, 0.26f, 1.0f, 1.0f, 1.0f, 1.0f,
+                                   0.60f, 0.60f, 0.90f};
 
 // Deepest zoom: a layout grid cell spans this many screen pixels.
 constexpr double kMaxPxPerUnit = 1024.0;

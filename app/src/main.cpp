@@ -121,7 +121,7 @@ struct UiScript {
 // "4/0,5,6/2": the slots whose layer (and datatype, when given) are listed
 // stay visible, every other slot is hidden.
 void applyLayerFilter(App& app, const std::string& spec) {
-    std::array<bool, 12> keep{};
+    std::array<bool, 13> keep{};
     size_t begin = 0;
     while (begin <= spec.size()) {
         const size_t end = spec.find(',', begin);

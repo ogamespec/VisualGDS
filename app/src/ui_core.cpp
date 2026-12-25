@@ -56,6 +56,7 @@ std::string issueCategoryRu(const std::string& category) {
     if (category == "poly_diffusion_contacts") return "Контакты poly-diffusion";
     if (category == "gate_tied_devices") return "Затвор соединён с истоком/стоком";
     if (category == "depletion_candidates") return "Кандидаты в depletion";
+    if (category == "depletion_pullups") return "Depletion-подтяжки (резисторы)";
     if (category == "supplies_and_ports") return "VDD/VSS и порты";
     if (category == "isolated_nets") return "Изолированные цепи";
     return category;

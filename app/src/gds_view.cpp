@@ -37,11 +37,11 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
         return false;
     }
 
-    std::array<std::vector<const gdsio::Polygon*>, 12> bySlot;
+    std::array<std::vector<const gdsio::Polygon*>, 13> bySlot;
     std::set<int> allLayers;
     for (const gdsio::Polygon& polygon : library.polygons) {
         allLayers.insert(polygon.layer);
-        for (int slot = 0; slot < 12; ++slot) {
+        for (int slot = 0; slot < 13; ++slot) {
             if (slotTakes(slot, polygon.layer, polygon.datatype)) {
                 bySlot[(size_t)slot].push_back(&polygon);
                 break;
@@ -52,7 +52,7 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
     std::set<int> ignored;
     for (const gdsio::Polygon& polygon : library.polygons) {
         bool matched = false;
-        for (int slot = 0; slot < 12; ++slot) {
+        for (int slot = 0; slot < 13; ++slot) {
             if (slotTakes(slot, polygon.layer, polygon.datatype)) {
                 matched = true;
                 break;
@@ -65,7 +65,7 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
         if (!preview.ignoredLayers.empty()) preview.ignoredLayers += ", ";
         preview.ignoredLayers += std::to_string(layer);
     }
-    for (int slot = 0; slot < 12; ++slot) {
+    for (int slot = 0; slot < 13; ++slot) {
         preview.polygonCounts[(size_t)slot] = (int)bySlot[(size_t)slot].size();
         if (preview.keepPolygons) {
             preview.slotPolygons[(size_t)slot].reserve(bySlot[(size_t)slot].size());
@@ -129,7 +129,7 @@ bool loadPreview(const std::filesystem::path& path, Preview& preview, std::strin
     grid.originXnm = minX;
     grid.originYnm = maxY;
     grid.nmPerPixel = nmPerPixel;
-    for (int slot = 0; slot < 12; ++slot) {
+    for (int slot = 0; slot < 13; ++slot) {
         if (bySlot[(size_t)slot].empty()) {
             preview.masks[(size_t)slot].clear();
             continue;

@@ -967,6 +967,8 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                                    0.0f, 1.0f));
         };
 
+        int buriedPolygons = 0;
+        long long buriedVertices = 0;
         for (int group = 0; group < raster.groups; ++group) {
             if (raster.groupPixels[(size_t)group] == 0) continue;
             reportGroup((float)group / (float)raster.groups, 0.0f);
@@ -995,7 +997,16 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                 }
             }
             if (finalPaths.empty()) continue;
-            const int datatype = groupDatatype(group);
+            // Orange marks in via masks are buried contacts (poly to
+            // diffusion), the Topo convention: regular vias are black, buried
+            // contacts orange. They go to their own GDS layer.
+            const std::array<int, 3>& groupColor = raster.groupColors[(size_t)group];
+            // orange (255,101,20) and the salmon shade (242,73,65); real red
+            // power vias (237,28,36) have blue above green and stay power.
+            const bool buriedGroup = source.isPattern && groupColor[0] > groupColor[1] + 40 &&
+                                     groupColor[1] > groupColor[2];
+            const int datatype = buriedGroup ? 0 : groupDatatype(group);
+            const int outLevel = buriedGroup ? kBuriedContactLevel : source.level;
             for (Path64& path : finalPaths) {
                 if (path.size() < 3) continue;
                 // GDSII limits one BOUNDARY to 8190 vertices; contours beyond
@@ -1034,21 +1045,38 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                         }
                     }
                     if (!coordinateValid) continue;
-                    if (!stream.writeBoundary(piece, source.level, datatype, options.flipY,
+                    if (!stream.writeBoundary(piece, outLevel, datatype, options.flipY,
                                               (int64_t)raster.height * dbuPerPixel)) {
                         stats.warnings.push_back(source.fileName + ": ошибка записи GDS");
                         continue;
                     }
                     ++stats.polygons;
-                    ++layerStat.polygons;
-                    layerStat.vertices += (long long)piece.size();
+                    if (!buriedGroup) {
+                        ++layerStat.polygons;
+                        layerStat.vertices += (long long)piece.size();
+                    }
                     stats.angleCount += (int)countDiagonalEdges(piece);
-                    if (source.isPattern && datatype == 1) ++stats.vddVias;
-                    if (source.isPattern && datatype == 2) ++stats.gndVias;
-                    usedLayers.insert(source.level);
+                    if (!buriedGroup && source.isPattern && datatype == 1) ++stats.vddVias;
+                    if (!buriedGroup && source.isPattern && datatype == 2) ++stats.gndVias;
+                    usedLayers.insert(outLevel);
+                    if (buriedGroup) {
+                        ++buriedPolygons;
+                        buriedVertices += (long long)piece.size();
+                    }
                 }
             }
             reportGroup((float)(group + 1) / (float)raster.groups, 1.0f);
+        }
+        if (buriedPolygons > 0) {
+            LayerStat buriedStat;
+            buriedStat.fileName = source.fileName;
+            buriedStat.type = "Buried-контакты";
+            buriedStat.level = kBuriedContactLevel;
+            buriedStat.datatype = 0;
+            buriedStat.colorGroups = 1;
+            buriedStat.polygons = buriedPolygons;
+            buriedStat.vertices = buriedVertices;
+            stats.layerStats.push_back(buriedStat);
         }
         stats.layerStats.push_back(layerStat);
         ++sourceIndex;

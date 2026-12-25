@@ -18,6 +18,7 @@ enum class PowerRole : int { None = 0, Vdd = 1, Gnd = 2 };
 struct LayerMap {
     int diffusion = 1;
     int pockets = 2;
+    int buriedLayer = 3;  // buried contacts split out of via masks (GDS 3/0)
     int poly = 4;
     int metal = 5;
     int via = 6;
@@ -74,6 +75,7 @@ struct Device {
     bool gateTied = false;
     bool sourceDrainTied = false;
     bool depletionCandidate = false;
+    bool pullupLoad = false; // gate tied to the drain through a buried contact: a pull-up resistor
     int channelPixels = 0;
     PowerRole sourcePower = PowerRole::None; // rail/power-via role of the source node
     BBox bboxUm;
@@ -106,6 +108,7 @@ struct Counts {
     int warnings = 0;
     int infos = 0;
     int powerSources = 0; // devices whose source sits on a power rail
+    int depletionPullups = 0; // gate-tied loads: source on diffusion, drain on the gate net
 };
 
 struct Extraction {

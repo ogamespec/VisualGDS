@@ -9,6 +9,11 @@
 
 namespace gds {
 
+// Orange marks in via masks are buried contacts (poly to diffusion); the
+// converter writes them to this dedicated GDS layer, regular vias stay on
+// the via layer (6/0).
+constexpr int kBuriedContactLevel = 3;
+
 struct PngInfo {
     int width = 0;
     int height = 0;

@@ -16,7 +16,7 @@
 #include <iomanip>
 #include <sstream>
 
-const std::array<LayerMeta, 12> kLayers = {{
+const std::array<LayerMeta, 13> kLayers = {{
     {"labels",    "Метки",       "GDS 10/0 · labels",    "Метки",              1284, 10, 0, 0xDCE7F5, 0x1B2333, 0xDCE7F5, true},
     {"modules",   "Модули",      "GDS 11/0 · regions",   "Модули",               96, 11, 0, 0x7C92B2, 0x657B95, 0x7C92B2, false},
     {"vias",      "Виасы",       "GDS 6/0 · vias",       "Виасы",             22140,  6, 0, 0x44E3A1, 0x11A37F, 0x44E3A1, true},
@@ -29,11 +29,12 @@ const std::array<LayerMeta, 12> kLayers = {{
     {"vias2",     "Виасы 2",     "GDS 8/0 · vias2",      "Виасы 2",               0,  8, 0, 0x4CC9E3, 0x1B8FA3, 0x4CC9E3, true},
     {"vdd",       "Питание",     "GDS 5/1 · vdd",        "Питание (VDD)",         0,  5, 1, 0xFF687C, 0xD33A4B, 0xFF687C, true},
     {"gnd",       "Земля",       "GDS 5/2 · gnd",        "Земля (GND)",           0,  5, 2, 0x40E39C, 0x0B8B5E, 0x40E39C, true},
+    {"buried",    "Buried-контакты", "GDS 3/0 · buried", "Buried",                0,  3, 0, 0xF2874C, 0x9C5A26, 0xF2874C, true},
 }};
 
 // Slot indices, bottom → top: diffusion, pockets, poly, metal, vdd, gnd,
 // vias, metal2, vias2, metal3, modules, labels.
-const std::array<int, 12> kDrawOrder = {{6, 5, 4, 3, 10, 11, 2, 7, 9, 8, 1, 0}};
+const std::array<int, 13> kDrawOrder = {{6, 5, 4, 3, 10, 11, 2, 12, 7, 9, 8, 1, 0}};
 
 namespace {
 
@@ -161,7 +162,7 @@ int App::layerCount(int index) const {
 }
 
 void App::setGdsProject(const std::filesystem::path& sourcePath, const std::string& cellName,
-                        int polygons, int layerCountValue, const std::array<int, 12>& layerCounts,
+                        int polygons, int layerCountValue, const std::array<int, 13>& layerCounts,
                         int ignoredLayerCount, const std::string& ignoredLayers,
                         double dbuMeters, double widthUm, double heightUm,
                         double previewOriginXnm, double previewTopYnm, double previewNmPerPixel) {

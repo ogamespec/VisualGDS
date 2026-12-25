@@ -155,6 +155,7 @@ struct ViaInfo {
     int gndRailPixels = 0;
     int vddViaPixels = 0;
     int gndViaPixels = 0;
+    int buriedLayerPixels = 0; // contact marks drawn on the dedicated buried layer
 };
 
 struct DeviceTemp {
@@ -169,6 +170,7 @@ struct DeviceTemp {
     bool gateTied = false;
     bool sourceDrainTied = false;
     bool depletionCandidate = false;
+    bool pullupLoad = false;
     PowerRole sourcePower = PowerRole::None;
     ComponentInfo info;
 };
@@ -248,14 +250,15 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
 
     const LayerMap& layers = options.layers;
     const bool powerAware = options.powerAware;
-    std::array<int, 5> relevant = {layers.diffusion, layers.pockets, layers.poly, layers.metal, layers.via};
+    std::array<int, 6> relevant = {layers.diffusion, layers.pockets, layers.poly, layers.metal, layers.via,
+                                   layers.buriedLayer};
     std::unordered_map<int, std::vector<const gdsio::Polygon*>> byLayer;
     std::vector<const gdsio::Polygon*> vddRailPolygons;
     std::vector<const gdsio::Polygon*> gndRailPolygons;
     std::vector<const gdsio::Polygon*> vddViaPolygons;
     std::vector<const gdsio::Polygon*> gndViaPolygons;
     std::set<int> allLayers;
-    std::array<int, 5> layerPolygonCounts{};
+    std::array<int, 6> layerPolygonCounts{};
     for (const gdsio::Polygon& polygon : library.polygons) {
         allLayers.insert(polygon.layer);
         if (powerAware) {
@@ -272,7 +275,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                 gndViaPolygons.push_back(&polygon);
             }
         }
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)relevant.size(); ++i) {
             if (polygon.layer == relevant[(size_t)i]) {
                 byLayer[polygon.layer].push_back(&polygon);
                 ++layerPolygonCounts[(size_t)i];
@@ -290,7 +293,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     const bool hasDiffusion = layerPolygonCounts[0] > 0 && polygonsOn(layers.diffusion);
     const bool hasPoly = layerPolygonCounts[2] > 0 && polygonsOn(layers.poly);
     const bool hasMetal = layerPolygonCounts[3] > 0 && polygonsOn(layers.metal);
-    const bool hasVias = layerPolygonCounts[4] > 0 && polygonsOn(layers.via);
+    const bool hasVias = (layerPolygonCounts[4] > 0 || layerPolygonCounts[5] > 0) &&
+                         (polygonsOn(layers.via) || polygonsOn(layers.buriedLayer));
     const bool hasPockets = layerPolygonCounts[1] > 0 && polygonsOn(layers.pockets) != nullptr;
 
     if (!hasDiffusion || !hasPoly) {
@@ -388,6 +392,12 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     const std::vector<const gdsio::Polygon*>* pocketPolygons = polygonsOn(layers.pockets);
     if (!metalPolygons) metalPolygons = &noPolygons;
     if (!viaPolygons) viaPolygons = &noPolygons;
+    // Buried contacts live on their own layer: their polygons join the via
+    // mask so the components are found, a separate mask records the origin.
+    std::vector<const gdsio::Polygon*> mergedViaPolygons(*viaPolygons);
+    if (const std::vector<const gdsio::Polygon*>* buriedPolygons = polygonsOn(layers.buriedLayer)) {
+        mergedViaPolygons.insert(mergedViaPolygons.end(), buriedPolygons->begin(), buriedPolygons->end());
+    }
 
     std::vector<uint8_t> diffusionMask;
     std::vector<uint8_t> polyMask;
@@ -418,9 +428,13 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     if (!rasterizeLayer(*metalPolygons, dbuToNm, grid, emptyMask, error)) return false;
     if (!labelComponents(emptyMask, grid.width, grid.height, metalLabels, error)) return false;
     std::vector<uint8_t>().swap(emptyMask);
-    if (!rasterizeLayer(*viaPolygons, dbuToNm, grid, emptyMask, error)) return false;
+    if (!rasterizeLayer(mergedViaPolygons, dbuToNm, grid, emptyMask, error)) return false;
     if (!labelComponents(emptyMask, grid.width, grid.height, viaLabels, error)) return false;
     std::vector<uint8_t>().swap(emptyMask);
+    std::vector<uint8_t> buriedMask(pixelCount, 0);
+    if (const std::vector<const gdsio::Polygon*>* buriedPolygons = polygonsOn(layers.buriedLayer)) {
+        if (!rasterizeLayer(*buriedPolygons, dbuToNm, grid, buriedMask, error)) return false;
+    }
 
     std::vector<uint8_t> pocketMask(pixelCount, 0);
     if (pocketPolygons) {
@@ -508,6 +522,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         if (v == 0) continue;
         ViaInfo& info = viaInfo[v];
         ++info.pixels;
+        if (buriedMask[i]) ++info.buriedLayerPixels;
         if (vddRailMask[i]) ++info.vddRailPixels;
         if (gndRailMask[i]) ++info.gndRailPixels;
         if (vddViaMask[i]) ++info.vddViaPixels;
@@ -539,6 +554,9 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     // merge into one virtual rail when the set draws no explicit vdd/gnd.
     std::vector<uint8_t> nodeColorVddSeed((size_t)nodeCount, 0);
     std::vector<uint8_t> nodeColorGndSeed((size_t)nodeCount, 0);
+    // Poly components tied to diffusion by a buried contact: their channels at
+    // a diffusion end are depletion pull-ups, not layout errors.
+    std::vector<uint8_t> polyBuriedTie((size_t)polyCount + 1u, 0);
     auto seedNode = [&](int node, bool vdd, bool gnd, bool colorVdd = false, bool colorGnd = false) {
         if (vdd) nodeVddSeed[(size_t)node] = 1;
         if (gnd) nodeGndSeed[(size_t)node] = 1;
@@ -574,7 +592,10 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         const bool hasPoly = !info.polyLabels.empty();
         const bool hasMetal = !info.metalLabels.empty();
         const bool hasChannel = !info.channelLabels.empty();
-        const bool buried = info.pixels > 0 && info.channelPixels * 2 >= info.pixels;
+        // A contact drawn on the buried layer is a buried contact by
+        // origin; for plain via marks keep the channel-overlap heuristic.
+        const bool buried = info.pixels > 0 && ((info.buriedLayerPixels * 2 >= info.pixels) ||
+                                                info.channelPixels * 2 >= info.pixels);
         const ComponentInfo& viaStats = viaLabels.info[(size_t)v];
         auto issueLocation = [&]() {
             char buffer[160];
@@ -595,7 +616,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         // metal contact: it would short the supplies. It is read as a buried
         // contact then (the 2C02G word-line straps are long buried contacts
         // crossing several rails).
-        const bool railConflict = railVdd && railGnd;
+        const bool railConflict = railVdd && railGnd && info.buriedLayerPixels * 2 < info.pixels;
         if (railConflict) {
             addIssue(Issue::Severity::Warning, "via_rail_conflict",
                      "Контакт лежит под шинами VDD и GND одновременно: считан buried-контактом (poly с диффузией), металл над ним игнорируется.",
@@ -648,11 +669,10 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                 }
             }
         } else if (hasActive && hasPoly && !hasMetal) {
+            // Poly to diffusion without metal is a buried contact: a normal
+            // connection, not a defect. Counted in the poly_diffusion_contacts
+            // note.
             ++polyDiffContactCount;
-            addIssue(Issue::Severity::Warning, "via_poly_diffusion",
-                     "Via соединяет poly и diffusion без metal (возможно, buried-контакт или ошибка).",
-                     "Проверьте слой vias и контакт poly-diffusion в этом месте.", layers.via, -1,
-                     issueLocation(), true, rasterToGds(viaStats, grid), rasterBBox(viaStats), 0, v);
             const int anchor = activeNode(info.activeLabels.front());
             for (uint16_t a : info.activeLabels) unionFind.unite(anchor, activeNode(a));
             for (uint16_t p : info.polyLabels) unionFind.unite(anchor, polyNode(p));
@@ -700,6 +720,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         const uint16_t p = channelPoly[c];
         if (p == 0) continue;
         const int polyComponent = polyNode(p);
+        polyBuriedTie[(size_t)p] = 1;
         for (uint16_t a : channelActive[c]) {
             unionFind.unite(polyComponent, activeNode(a));
         }
@@ -709,6 +730,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     // explicit vdd/gnd metal, every island seeded by the same via color sits
     // on one virtual rail — merge those roots. With explicit rails drawn,
     // geometry alone defines connectivity.
+    std::vector<uint8_t>().swap(buriedMask);
     const bool explicitRails = !vddRailPolygons.empty() || !gndRailPolygons.empty();
     if (powerAware && !explicitRails) {
         std::vector<uint8_t> colorRootVdd((size_t)nodeCount, 0);
@@ -765,6 +787,29 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                           c, gds.x0, gds.x1, gds.y0, gds.y1);
             return std::string(buffer);
         };
+        if (neighbors.size() == 1 && channelPoly[(size_t)c] != 0 &&
+            polyBuriedTie[(size_t)channelPoly[(size_t)c]]) {
+            // Depletion pull-up corner: the gate crosses the diffusion at its
+            // end and ties to the drain side through a buried contact, so the
+            // channel has a single diffusion region. Source sits on that
+            // region, gate and drain share the poly net — a pull-up resistor.
+            DeviceTemp device;
+            device.channel = c;
+            device.gateComponent = channelPoly[(size_t)c];
+            device.sourceComponent = neighbors[0];
+            device.gateNode = polyNode(device.gateComponent);
+            device.sourceNode = activeNode(device.sourceComponent);
+            device.drainNode = device.gateNode;
+            device.pullupLoad = true;
+            if (powerAware) device.sourcePower = rootPowerRole(unionFind.find(device.sourceNode));
+            const bool insideWell = pocketsPresent && channelInPocket[(size_t)c];
+            device.pmos = pocketsPresent
+                ? (options.wellMode == WellMode::PmosInside ? insideWell : !insideWell)
+                : false;
+            device.info = stats;
+            tempDevices.push_back(device);
+            continue;
+        }
         if (neighbors.size() != 2) {
             addIssue(Issue::Severity::Error, "channel_terminal_count",
                      "Поликремний пересекает diffusion, но число областей diffusion по сторонам канала = " +
@@ -888,6 +933,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     int gateTieCount = 0;
     int sourceDrainTieCount = 0;
     int depletionCandidateCount = 0;
+    int depletionPullupCount = 0;
     for (DeviceTemp& temp : tempDevices) {
         Device device;
         device.id = nextDeviceId++;
@@ -906,6 +952,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         device.gateTied = temp.gateTied;
         device.sourceDrainTied = temp.sourceDrainTied;
         device.depletionCandidate = temp.depletionCandidate;
+        device.pullupLoad = temp.pullupLoad;
         device.channelPixels = temp.info.area;
         device.sourcePower = temp.sourcePower;
         if (temp.sourcePower != PowerRole::None) ++extraction.counts.powerSources;
@@ -924,11 +971,13 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                      device.bboxUm, rasterBBox(temp.info), temp.channel, 0, device.id, device.source);
         }
         if (temp.depletionCandidate) ++depletionCandidateCount;
+        if (temp.pullupLoad) ++depletionPullupCount;
         if (temp.pmos) ++extraction.counts.pmos; else ++extraction.counts.nmos;
         extraction.devices.push_back(std::move(device));
     }
     extraction.counts.transistors = (int)extraction.devices.size();
     extraction.counts.buriedContacts = (int)buriedChannelList.size();
+    extraction.counts.depletionPullups = depletionPullupCount;
 
     sortUnique(tapActiveLabels);
     if (buriedViaCount > 0) {
@@ -969,6 +1018,14 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         addIssueNoLocation(Issue::Severity::Info, "depletion_candidates",
                            "Кандидатов в depletion-транзисторы: " + std::to_string(depletionCandidateCount) + ".",
                            "Тип транзистора по геометрии не определяется; проверьте слой имплантации.");
+    }
+    if (depletionPullupCount > 0) {
+        addIssueNoLocation(Issue::Severity::Info, "depletion_pullups",
+                           "Depletion-подтяжек: " + std::to_string(depletionPullupCount) +
+                               " — каналы у конца диффузии, где затвор связан со стоком через "
+                               "buried-контакт. Исток на области diffusion, сток на сети затвора; "
+                               "работают как резисторы подтяжки.",
+                           "Записаны как gate-tied устройства (NMOS_DEP в SPICE).");
     }
     int powerNetCount = 0;
     for (const Net& net : extraction.nets) if (net.power != PowerRole::None) ++powerNetCount;
@@ -1186,6 +1243,7 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
             out << ", \"source_power\": \"" << (device.sourcePower == PowerRole::Vdd ? "vdd" : "gnd") << "\"";
         }
         out << ", \"gate_tied\": " << (device.gateTied ? "true" : "false")
+            << ", \"pullup\": " << (device.pullupLoad ? "true" : "false")
             << ", \"source_drain_tied\": " << (device.sourceDrainTied ? "true" : "false")
             << ", \"depletion_candidate\": " << (device.depletionCandidate ? "true" : "false")
             << ", \"channel_pixels\": " << device.channelPixels

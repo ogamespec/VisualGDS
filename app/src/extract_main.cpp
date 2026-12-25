@@ -28,6 +28,7 @@ void printUsage() {
         << "  --poly-layer N            номер слоя poly (по умолчанию 4)\n"
         << "  --metal-layer N           номер слоя metal (по умолчанию 5)\n"
         << "  --via-layer N             номер слоя vias (по умолчанию 6)\n"
+        << "  --buried-layer N          номер слоя buried-контактов, -1 отключить (по умолчанию 3)\n"
         << "  --no-power                не использовать рельсы/цветные vias как VDD/GND\n"
         << "  --print-issues N          вывести в консоль первые N проблем (по умолчанию 20, 0 — не выводить)\n"
         << "  --strict                  вернуть ненулевой код, если найдены ошибки (не предупреждения)\n"
@@ -134,6 +135,10 @@ int main(int argc, char** argv) {
             if (!parseInt(next("--metal-layer"), options.layers.metal)) {
                 std::cerr << "Неверный номер слоя metal\n";
                 return 2;
+            }
+        } else if (arg == "--buried-layer") {
+            if (!parseInt(next("--buried-layer"), options.layers.buriedLayer)) {
+                return false;
             }
         } else if (arg == "--via-layer") {
             if (!parseInt(next("--via-layer"), options.layers.via)) {

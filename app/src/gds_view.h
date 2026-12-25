@@ -14,9 +14,10 @@ namespace gdsview {
 // slot only when both its layer and datatype match (power rails share the
 // metal layer number and differ by datatype). The via slots also take the
 // color-coded power vias the converter writes with datatype 1 (VDD) and 2
-// (GND): they have no slots of their own.
-inline constexpr std::array<int, 12> kLayerNumbers = {10, 11, 6, 5, 4, 2, 1, 7, 9, 8, 5, 5};
-inline constexpr std::array<int, 12> kLayerDatatypes = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2};
+// (GND): they have no slots of their own. Slot 12 holds the buried contacts
+// the converter splits out of via masks onto GDS 3/0.
+inline constexpr std::array<int, 13> kLayerNumbers = {10, 11, 6, 5, 4, 2, 1, 7, 9, 8, 5, 5, 3};
+inline constexpr std::array<int, 13> kLayerDatatypes = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0};
 
 inline bool slotTakes(int slot, int layer, int datatype) {
     if (layer != kLayerNumbers[(size_t)slot]) return false;
@@ -27,12 +28,12 @@ inline bool slotTakes(int slot, int layer, int datatype) {
 struct Preview {
     int width = 0;
     int height = 0;
-    std::array<std::vector<uint8_t>, 12> masks;
-    std::array<int, 12> polygonCounts{};
+    std::array<std::vector<uint8_t>, 13> masks;
+    std::array<int, 13> polygonCounts{};
     // When keepPolygons is set, the flattened polygons of every slot are
     // copied here so the viewer can re-rasterize arbitrary windows at screen
     // resolution.
-    std::array<std::vector<gdsio::Polygon>, 12> slotPolygons;
+    std::array<std::vector<gdsio::Polygon>, 13> slotPolygons;
     bool keepPolygons = false;
     // false leaves `masks` empty: callers that rasterize the visible window
     // themselves skip the whole-die preview raster.

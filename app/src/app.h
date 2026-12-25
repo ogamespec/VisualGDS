@@ -41,8 +41,8 @@ struct LayerMeta {
     bool visibleByDefault;
 };
 
-extern const std::array<LayerMeta, 12> kLayers;
-extern const std::array<int, 12> kDrawOrder;
+extern const std::array<LayerMeta, 13> kLayers;
+extern const std::array<int, 13> kDrawOrder;
 
 struct SignalDef {
     std::string id;
@@ -88,7 +88,7 @@ struct ProjectInfo {
     int layerCount = 0;
     int ignoredLayerCount = 0;
     std::string ignoredLayers;
-    std::array<int, 12> layerCounts{};
+    std::array<int, 13> layerCounts{};
     double dbuMeters = 1e-9;
     double widthUm = 0.0;
     double heightUm = 0.0;
@@ -204,7 +204,7 @@ public:
     void showToast(const std::string& text, float seconds = 3.2f);
     int layerCount(int index) const;
     void setGdsProject(const std::filesystem::path& sourcePath, const std::string& cellName,
-                       int polygons, int layerCount, const std::array<int, 12>& layerCounts,
+                       int polygons, int layerCount, const std::array<int, 13>& layerCounts,
                        int ignoredLayerCount, const std::string& ignoredLayers,
                        double dbuMeters, double widthUm, double heightUm,
                        double previewOriginXnm, double previewTopYnm, double previewNmPerPixel);
@@ -217,7 +217,7 @@ public:
     ModalKind modal = ModalKind::None;
     Settings settings;
     ProjectInfo project;
-    std::array<bool, 12> layerVisible{};
+    std::array<bool, 13> layerVisible{};
 
     // simulation state
     int step = 0;

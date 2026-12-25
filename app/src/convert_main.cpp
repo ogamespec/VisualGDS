@@ -175,16 +175,27 @@ int verifyPixelExact(const std::filesystem::path& gdsPath, const std::vector<Wiz
         }
     }
     int failing = 0;
+    const int patternGroups = (int)std::count_if(groups.begin(), groups.end(), [](const Group& g) {
+        return std::any_of(g.sources.begin(), g.sources.end(),
+                           [](const WizardSource* s) { return s->isPattern; });
+    });
     for (const Group& group : groups) {
         std::string names;
         for (const WizardSource* source : group.sources) {
             if (!names.empty()) names += " + ";
             names += source->fileName;
         }
+        // Via sources also own the buried-contact layer; with several via
+        // sources the ownership is ambiguous, so only the single-via-source
+        // case verifies it.
+        const bool takeBuriedLayer = patternGroups == 1 &&
+            std::any_of(group.sources.begin(), group.sources.end(),
+                        [](const WizardSource* s) { return s->isPattern; });
         std::vector<gdsio::Polygon> polygons;
         for (const gdsio::Polygon& polygon : library.polygons) {
             const std::pair<int, int> key(polygon.layer, polygon.datatype);
-            if (std::find(group.keys.begin(), group.keys.end(), key) != group.keys.end()) {
+            if (std::find(group.keys.begin(), group.keys.end(), key) != group.keys.end() ||
+                (takeBuriedLayer && polygon.layer == gds::kBuriedContactLevel && polygon.datatype == 0)) {
                 polygons.push_back(polygon);
             }
         }

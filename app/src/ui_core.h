@@ -130,7 +130,7 @@ struct SceneTextures {
     bool attempted = false;
     int width = 0;
     int height = 0;
-    SDL_Texture* layers[12] = {};
+    SDL_Texture* layers[13] = {};
     SDL_Texture* preview = nullptr;
 };
 
@@ -152,7 +152,7 @@ struct ResourceCache {
     struct GdsJob {
         pixel::View view;
         std::vector<int> order; // slots, bottom to top
-        std::array<pixel::LayerStyle, 12> styles{};
+        std::array<pixel::LayerStyle, 13> styles{};
     };
     enum class GdsFrameState { Free, Rendering, Ready, Shown };
     struct GdsFrame {
