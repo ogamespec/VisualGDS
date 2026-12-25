@@ -549,10 +549,6 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         if (vdd) nodeColorVddSeed[(size_t)node] = 1;
         if (gnd) nodeColorGndSeed[(size_t)node] = 1;
     };
-    std::vector<uint8_t> channelBuriedVdd((size_t)channelCount + 1u, 0);
-    std::vector<uint8_t> channelBuriedGnd((size_t)channelCount + 1u, 0);
-    std::vector<uint8_t> channelBuriedVddColor((size_t)channelCount + 1u, 0);
-    std::vector<uint8_t> channelBuriedGndColor((size_t)channelCount + 1u, 0);
     // Metal components carrying rail pixels seed their node directly: an
     // explicit vdd/gnd rail is a supply net by definition.
     for (int m = 1; m <= metalComponentCount; ++m) {
@@ -587,28 +583,39 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                           v, gds.x0, gds.x1, gds.y0, gds.y1);
             return std::string(buffer);
         };
-        // Power role of the via: its own color datatype (red = VDD, green =
-        // GND) or a rail pixel under it (explicit vdd/gnd metal layers).
+        // Power role of a metal contact: its own color datatype (red = VDD,
+        // green = GND) or a rail pixel under it (explicit vdd/gnd metal layers).
         const bool railVdd = powerAware && info.vddRailPixels > 0;
         const bool railGnd = powerAware && info.gndRailPixels > 0;
         const bool colorVdd = powerAware && info.vddViaPixels > 0;
         const bool colorGnd = powerAware && info.gndViaPixels > 0;
         const bool seedVdd = railVdd || colorVdd;
         const bool seedGnd = railGnd || colorGnd;
-        if (buried) {
+        // A contact mark lying under a VDD and a GND rail at once cannot be a
+        // metal contact: it would short the supplies. It is read as a buried
+        // contact then (the 2C02G word-line straps are long buried contacts
+        // crossing several rails).
+        const bool railConflict = railVdd && railGnd;
+        if (railConflict) {
+            addIssue(Issue::Severity::Warning, "via_rail_conflict",
+                     "Контакт лежит под шинами VDD и GND одновременно: считан buried-контактом (poly с диффузией), металл над ним игнорируется.",
+                     "Проверьте маски vdd/gnd и контактов в этом месте.", layers.via, -1,
+                     issueLocation(), true, rasterToGds(viaStats, grid), rasterBBox(viaStats), 0, v);
+        }
+        if (buried || railConflict) {
             ++buriedViaCount;
             for (uint16_t c : info.channelLabels) {
                 if (!buriedChannel[c]) {
                     buriedChannel[c] = 1;
                     buriedChannelList.push_back(c);
                 }
-                if (seedVdd) channelBuriedVdd[c] = 1;
-                if (seedGnd) channelBuriedGnd[c] = 1;
-                if (colorVdd) channelBuriedVddColor[c] = 1;
-                if (colorGnd) channelBuriedGndColor[c] = 1;
             }
             // Buried contacts connect poly with the diffusion on both sides of
-            // the contact. Metal drawn above the contact is ignored.
+            // the contact. Metal drawn above the contact is ignored, rails
+            // included: a buried contact is not a via, so it ties neither its
+            // poly nor its diffusion to VDD/GND. (The 2C02G word lines end in
+            // one long buried contact running under a VDD and three GND
+            // rails; seeding from them shorted the supplies through poly.)
             continue;
         }
 
@@ -693,14 +700,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         const uint16_t p = channelPoly[c];
         if (p == 0) continue;
         const int polyComponent = polyNode(p);
-        const bool seedVdd = powerAware && channelBuriedVdd[c];
-        const bool seedGnd = powerAware && channelBuriedGnd[c];
-        const bool colorVdd = powerAware && channelBuriedVddColor[c];
-        const bool colorGnd = powerAware && channelBuriedGndColor[c];
-        if (seedVdd || seedGnd) seedNode(polyComponent, seedVdd, seedGnd, colorVdd, colorGnd);
         for (uint16_t a : channelActive[c]) {
             unionFind.unite(polyComponent, activeNode(a));
-            if (seedVdd || seedGnd) seedNode(activeNode(a), seedVdd, seedGnd, colorVdd, colorGnd);
         }
     }
 

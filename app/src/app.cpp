@@ -27,8 +27,8 @@ const std::array<LayerMeta, 12> kLayers = {{
     {"metal2",    "Металл 2",    "GDS 7/0 · m2",         "Металл 2",              0,  7, 0, 0xFFB65C, 0xD98A1B, 0xFFB65C, true},
     {"metal3",    "Металл 3",    "GDS 9/0 · m3",         "Металл 3",              0,  9, 0, 0xB48CFF, 0x8A5CD9, 0xB48CFF, true},
     {"vias2",     "Виасы 2",     "GDS 8/0 · vias2",      "Виасы 2",               0,  8, 0, 0x4CC9E3, 0x1B8FA3, 0x4CC9E3, true},
-    {"vdd",       "Питание",     "GDS 5/1 · vdd",        "Питание (VDD)",         0,  5, 1, 0x40E39C, 0x0B8B5E, 0x40E39C, true},
-    {"gnd",       "Земля",       "GDS 5/2 · gnd",        "Земля (GND)",           0,  5, 2, 0xFF687C, 0xD33A4B, 0xFF687C, true},
+    {"vdd",       "Питание",     "GDS 5/1 · vdd",        "Питание (VDD)",         0,  5, 1, 0xFF687C, 0xD33A4B, 0xFF687C, true},
+    {"gnd",       "Земля",       "GDS 5/2 · gnd",        "Земля (GND)",           0,  5, 2, 0x40E39C, 0x0B8B5E, 0x40E39C, true},
 }};
 
 // Slot indices, bottom → top: diffusion, pockets, poly, metal, vdd, gnd,

@@ -47,6 +47,8 @@ std::string issueCategoryRu(const std::string& category) {
     if (category == "via_poly_only") return "Via только на poly";
     if (category == "via_metal_only") return "Via только на metal";
     if (category == "via_ambiguous") return "Неоднозначный контакт via";
+    if (category == "via_rail_conflict") return "Контакт под VDD и GND";
+    if (category == "vdd_gnd_short") return "Замыкание VDD–GND";
     if (category == "device_source_drain_tied") return "Исток и сток в одной цепи";
     if (category == "buried_contacts") return "Buried-контакты";
     if (category == "metal_contacts") return "Metal-контакты";
