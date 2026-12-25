@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <string>
 #include <vector>
 
@@ -95,12 +98,6 @@ int chooseTopologyFilter(const App& app) {
     if (hasValidTopologyIssue(app, 1)) return 1;
     if (hasValidTopologyIssue(app, 2)) return 2;
     return 3;
-}
-
-void openDemoProject(UI& ui) {
-    ui.res->clearGdsProject();
-    ui.app->activateDemoProject();
-    ui.app->modal = ModalKind::None;
 }
 
 } // namespace
@@ -233,16 +230,10 @@ void drawWelcomeScreen(UI& ui) {
     ui.text(centerX - d2.x * 0.5f, card.y + 133.0f, desc2, th.muted, 11, false);
 
     const float openW = 250.0f;
-    const float demoW = 208.0f;
-    const float gap = 12.0f;
-    const float buttonsX = centerX - (openW + gap + demoW) * 0.5f;
+    const float buttonsX = centerX - openW * 0.5f;
     if (ui.button({buttonsX, card.y + 174.0f, openW, 48.0f}, "Открыть GDS…", ButtonStyle::Primary, Icon::Upload, true,
                   12, true)) {
         openGdsProjectFromDialog(ui);
-    }
-    if (ui.button({buttonsX + openW + gap, card.y + 174.0f, demoW, 48.0f}, "Демо SM83", ButtonStyle::Default,
-                  Icon::Cpu, true, 12, true)) {
-        openDemoProject(ui);
     }
 
     if (!app.project.error.empty()) {
@@ -279,7 +270,7 @@ void drawWelcomeScreen(UI& ui) {
         }
     }
     textMid(ui, centerX, card.y + 374.0f,
-            "GDSII-файл ещё не открыт. Демо использует встроенный симулятор, GDS — извлечённый нетлист.",
+            "GDSII-файл ещё не открыт. Загрузите GDS, чтобы просмотреть слои и извлечь нетлист.",
             th.dim, 9, false);
     textMid(ui, centerX, card.y + 393.0f,
             "Логотип VisualGDS в шапке возвращает к выбору проекта.", th.dim, 9, false);
@@ -288,91 +279,198 @@ void drawWelcomeScreen(UI& ui) {
 
 namespace {
 
+// Layer opacity on the GDS canvas; power planes are semi-transparent so the
+// signal metal beneath stays readable.
+constexpr float kGdsOpacity[12] = {0.90f, 0.20f, 1.0f, 1.0f, 1.0f, 0.26f, 1.0f, 1.0f, 1.0f, 1.0f, 0.60f,
+                                   0.60f};
+
+// Deepest zoom: a layout grid cell spans this many screen pixels.
+constexpr double kMaxPxPerUnit = 1024.0;
+constexpr double kMaxZoomWithoutGrid = 65536.0;
+
+// The die behind the canvas; the static preview defines its coordinate system.
+struct GdsDie {
+    double originX = 0.0; // left edge, nm
+    double topY = 0.0;    // top edge, nm
+    double widthNm = 0.0;
+    double heightNm = 0.0;
+    int previewWidth = 1;
+    int previewHeight = 1;
+    double nmPerPreviewPx = 1.0;
+};
+
+// Effective canvas view. Kept in doubles: at pixel-level zoom a float pan
+// would jitter by whole pixels.
+struct GdsCanvasView {
+    int x0 = 0, y0 = 0; // canvas origin in whole screen pixels
+    int width = 0;
+    int height = 0;
+    double leftNm = 0.0; // layout point in the corner of pixel (0, 0)
+    double topNm = 0.0;
+    double nmPerPixel = 1.0;
+    double zoom = 1.0;      // effective zoom relative to fitting the die
+    double pxPerUnit = 0.0; // screen pixels per layout grid cell
+    bool snapped = false;   // locked to whole grid cells
+
+    float screenX(double nm) const { return (float)((double)x0 + (nm - leftNm) / nmPerPixel); }
+    float screenY(double nm) const { return (float)((double)y0 + (topNm - nm) / nmPerPixel); }
+};
+
+double gdsFitScale(const GdsDie& die, const GdsCanvasView& view) {
+    return std::min((double)view.width / (double)die.previewWidth,
+                    (double)view.height / (double)die.previewHeight);
+}
+
+double gdsMaxZoom(const ResourceCache& res, const GdsDie& die, double base) {
+    const double unit = res.gdsScene.unitNm();
+    if (!(unit > 0.0) || !(base > 0.0)) return kMaxZoomWithoutGrid;
+    return std::max(8.0, kMaxPxPerUnit * die.nmPerPreviewPx / (unit * base));
+}
+
+GdsCanvasView computeGdsView(App& app, const ResourceCache& res, int layout, const GdsDie& die, Rect body) {
+    GdsCanvasView view;
+    view.x0 = (int)std::lround(body.x);
+    view.y0 = (int)std::lround(body.y);
+    view.width = std::max(1, (int)std::lround(body.right()) - view.x0);
+    view.height = std::max(1, (int)std::lround(body.bottom()) - view.y0);
+    const double base = gdsFitScale(die, view);
+    App::GdsView& state = app.gdsView[layout];
+    if (app.gdsPxPerUnitRequest > 0.0) {
+        const double unit = res.gdsScene.unitNm();
+        if (unit > 0.0 && base > 0.0) {
+            state.zoom = app.gdsPxPerUnitRequest * die.nmPerPreviewPx / (unit * base);
+        }
+        app.gdsPxPerUnitRequest = -1.0;
+    }
+    state.zoom = std::clamp(state.zoom, 1.0, gdsMaxZoom(res, die, base));
+    double nmPerPixel = die.nmPerPreviewPx / (base * state.zoom);
+    const double unit = res.gdsScene.unitNm();
+    if (app.settings.pixelSnap && unit > 0.0) {
+        // From about one cell per pixel on, show whole cells: an integer
+        // number of screen pixels each, grid lines on pixel boundaries.
+        const double cellsPerPx = unit / nmPerPixel;
+        if (cellsPerPx >= 0.9) {
+            nmPerPixel = unit / (double)std::lround(cellsPerPx);
+            view.snapped = true;
+        }
+    }
+    const double viewWNm = (double)view.width * nmPerPixel;
+    const double viewHNm = (double)view.height * nmPerPixel;
+    const double centerX = die.originX + state.centerX * die.widthNm;
+    const double centerY = die.topY - state.centerY * die.heightNm;
+    double left = centerX - viewWNm * 0.5;
+    double top = centerY + viewHNm * 0.5;
+    // The die never leaves the viewport: pan is clamped to its edges.
+    left = die.widthNm >= viewWNm ? std::clamp(left, die.originX, die.originX + die.widthNm - viewWNm)
+                                  : die.originX + (die.widthNm - viewWNm) * 0.5;
+    top = die.heightNm >= viewHNm ? std::clamp(top, die.topY - die.heightNm + viewHNm, die.topY)
+                                  : die.topY - (die.heightNm - viewHNm) * 0.5;
+    if (view.snapped) {
+        left = die.originX + std::floor((left - die.originX) / unit + 0.5) * unit;
+        top = die.topY - std::floor((die.topY - top) / unit + 0.5) * unit;
+    }
+    view.leftNm = left;
+    view.topNm = top;
+    view.nmPerPixel = nmPerPixel;
+    view.zoom = die.nmPerPreviewPx / (nmPerPixel * base);
+    view.pxPerUnit = unit > 0.0 ? unit / nmPerPixel : 0.0;
+    return view;
+}
+
+void dumpGdsView(const std::filesystem::path& path, const GdsCanvasView& view, const std::vector<int>& order) {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return;
+    out << std::setprecision(17) << "x0 " << view.x0 << "\ny0 " << view.y0 << "\nwidth " << view.width
+        << "\nheight " << view.height << "\nleftNm " << view.leftNm << "\ntopNm " << view.topNm
+        << "\nnmPerPixel " << view.nmPerPixel << "\npxPerUnit " << view.pxPerUnit << "\nsnapped "
+        << (view.snapped ? 1 : 0) << "\nzoom " << view.zoom << "\norder";
+    for (int slot : order) out << ' ' << slot;
+    out << '\n';
+}
+
 void drawGdsCanvas(UI& ui, Rect body) {
     App& app = *ui.app;
     const Theme& th = *ui.th;
     if (body.w < 80.0f || body.h < 80.0f) return;
     const int layout = (int)app.layout;
-    const int sw = std::max(1, ui.res->sceneWidth(layout));
-    const int sh = std::max(1, ui.res->sceneHeight(layout));
 
-    auto computeGeometry = [&](float& zoom, float& panX, float& panY, ImVec2& imagePos, ImVec2& imageSize) {
-        zoom = clampValue(zoom, 1.0f, 8.0f);
-        const float base = std::min(body.w / (float)sw, body.h / (float)sh);
-        const float scale = base * zoom;
-        imageSize = ImVec2(sw * scale, sh * scale);
-        const float maxPanX = std::max(0.0f, (imageSize.x - body.w) * 0.5f);
-        const float maxPanY = std::max(0.0f, (imageSize.y - body.h) * 0.5f);
-        panX = clampValue(panX, -maxPanX, maxPanX);
-        panY = clampValue(panY, -maxPanY, maxPanY);
-        imagePos = ImVec2(body.x + body.w * 0.5f - imageSize.x * 0.5f + panX,
-                          body.y + body.h * 0.5f - imageSize.y * 0.5f + panY);
-    };
+    GdsDie die;
+    die.previewWidth = std::max(1, ui.res->sceneWidth(layout));
+    die.previewHeight = std::max(1, ui.res->sceneHeight(layout));
+    die.nmPerPreviewPx = app.project.previewNmPerPixel > 0.0 ? app.project.previewNmPerPixel : 1.0;
+    die.originX = app.project.previewOriginXnm;
+    die.topY = app.project.previewTopYnm;
+    die.widthNm = die.nmPerPreviewPx * (double)die.previewWidth;
+    die.heightNm = die.nmPerPreviewPx * (double)die.previewHeight;
+
+    GdsCanvasView view = computeGdsView(app, *ui.res, layout, die, body);
+    const double base = gdsFitScale(die, view);
 
     if (app.gdsIssueFocusPending) {
         app.gdsIssueFocusPending = false;
         if (app.gdsIssuesMatchProject && app.gdsSelectedIssue >= 0 &&
-            app.gdsSelectedIssue < (int)app.gdsExtraction.issues.size() &&
-            app.project.previewNmPerPixel > 0.0) {
+            app.gdsSelectedIssue < (int)app.gdsExtraction.issues.size()) {
             const netlist::Issue& issue = app.gdsExtraction.issues[(size_t)app.gdsSelectedIssue];
             if (issue.gdsUm.valid) {
-                const double nmPerTexturePixel = app.project.previewNmPerPixel;
-                const double x0 = (issue.gdsUm.x0 * 1000.0 - app.project.previewOriginXnm) / nmPerTexturePixel;
-                const double x1 = (issue.gdsUm.x1 * 1000.0 - app.project.previewOriginXnm) / nmPerTexturePixel;
-                const double y0 = (app.project.previewTopYnm - issue.gdsUm.y1 * 1000.0) / nmPerTexturePixel;
-                const double y1 = (app.project.previewTopYnm - issue.gdsUm.y0 * 1000.0) / nmPerTexturePixel;
-                const double bboxW = std::max(1.0, x1 - x0);
-                const double bboxH = std::max(1.0, y1 - y0);
-                const float base = std::min(body.w / (float)sw, body.h / (float)sh);
-                const float target = std::min(body.w, body.h) * 0.42f;
-                const float largest = (float)std::max(bboxW, bboxH) * base;
-                const float targetZoom = clampValue(target / std::max(largest, 0.001f), 1.0f, 8.0f);
-                const float scale = base * targetZoom;
-                const float imageW = (float)sw * scale;
-                const float imageH = (float)sh * scale;
-                const float cx = (float)((x0 + x1) * 0.5);
-                const float cy = (float)((y0 + y1) * 0.5);
-                app.zoom[layout] = targetZoom;
-                app.panX[layout] = imageW * 0.5f - cx * scale;
-                app.panY[layout] = imageH * 0.5f - cy * scale;
+                App::GdsView& state = app.gdsView[layout];
+                const double bboxW = std::max(1.0, (issue.gdsUm.x1 - issue.gdsUm.x0) * 1000.0);
+                const double bboxH = std::max(1.0, (issue.gdsUm.y1 - issue.gdsUm.y0) * 1000.0);
+                const double target = (double)std::min(body.w, body.h) * 0.42;
+                state.zoom = std::clamp(target / (std::max(bboxW, bboxH) / die.nmPerPreviewPx * base), 1.0,
+                                        gdsMaxZoom(*ui.res, die, base));
+                state.centerX = ((issue.gdsUm.x0 + issue.gdsUm.x1) * 500.0 - die.originX) / die.widthNm;
+                state.centerY = (die.topY - (issue.gdsUm.y0 + issue.gdsUm.y1) * 500.0) / die.heightNm;
             }
         }
+        view = computeGdsView(app, *ui.res, layout, die, body);
     }
 
-    float zoom = app.zoom[layout];
-    float panX = app.panX[layout];
-    float panY = app.panY[layout];
-    ImVec2 imagePos, imageSize;
-    computeGeometry(zoom, panX, panY, imagePos, imageSize);
-
-    const Rect fitButton{body.right() - 14.0f - 86.0f, body.y + 14.0f, 86.0f, 30.0f};
-    const Rect zoomPill{fitButton.x - 8.0f - 78.0f, body.y + 14.0f, 78.0f, 30.0f};
     const std::string infoText = app.project.cellName.empty() ? std::string("GDSII")
                                                                : ("GDSII · " + app.project.cellName);
     const ImVec2 infoSize = ui.measure(infoText.c_str(), 9, true);
     const Rect infoRect{body.x + 14.0f, body.y + 14.0f, infoSize.x + 24.0f, 30.0f};
+    const Rect fitButton{body.right() - 14.0f - 86.0f, body.y + 14.0f, 86.0f, 30.0f};
+    char zoomBuffer[48];
+    if (view.snapped) {
+        std::snprintf(zoomBuffer, sizeof(zoomBuffer), "%d%%  ·  1:%d", (int)std::lround(view.zoom * 100.0),
+                      (int)std::lround(view.pxPerUnit));
+    } else {
+        std::snprintf(zoomBuffer, sizeof(zoomBuffer), "%d%%", (int)std::lround(view.zoom * 100.0));
+    }
+    const float zoomWidth = ui.measure(zoomBuffer, 10, true).x + 24.0f;
+    const Rect zoomPill{fitButton.x - 8.0f - zoomWidth, body.y + 14.0f, zoomWidth, 30.0f};
+    const char* snapLabel = "Пиксели";
+    const float snapWidth = 12.0f + 30.0f + 8.0f + ui.measure(snapLabel, 9, true).x + 12.0f;
+    const Rect snapPill{zoomPill.x - 8.0f - snapWidth, body.y + 14.0f, snapWidth, 30.0f};
+
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const bool overBody = body.contains(mouse);
-    const bool overHud = fitButton.contains(mouse) || zoomPill.contains(mouse) || infoRect.contains(mouse);
+    const bool overHud = fitButton.contains(mouse) || zoomPill.contains(mouse) || snapPill.contains(mouse) ||
+                         infoRect.contains(mouse);
 
     if (!ui.blockInput && overBody && !overHud) {
+        App::GdsView& state = app.gdsView[layout];
         const float wheel = ImGui::GetIO().MouseWheel;
+        const bool panning = ImGui::IsMouseDown(ImGuiMouseButton_Right);
         if (wheel != 0.0f) {
-            zoom = clampValue(zoom * std::pow(1.14f, wheel), 1.0f, 8.0f);
-            computeGeometry(zoom, panX, panY, imagePos, imageSize);
+            // Zoom about the pointer so the detail under it stays in place.
+            const double nmX = view.leftNm + ((double)mouse.x - (double)view.x0) * view.nmPerPixel;
+            const double nmY = view.topNm - ((double)mouse.y - (double)view.y0) * view.nmPerPixel;
+            state.zoom = std::clamp(state.zoom * std::pow(1.14, (double)wheel), 1.0, gdsMaxZoom(*ui.res, die, base));
+            const double nm2 = die.nmPerPreviewPx / (base * state.zoom);
+            state.centerX = (nmX - ((double)mouse.x - (double)view.x0) * nm2 + (double)view.width * nm2 * 0.5 -
+                             die.originX) / die.widthNm;
+            state.centerY = (die.topY - (nmY + ((double)mouse.y - (double)view.y0) * nm2 -
+                                         (double)view.height * nm2 * 0.5)) / die.heightNm;
         }
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+        if (panning) {
             const ImVec2 delta = ImGui::GetIO().MouseDelta;
-            panX += delta.x;
-            panY += delta.y;
-            computeGeometry(zoom, panX, panY, imagePos, imageSize);
+            state.centerX -= (double)delta.x * view.nmPerPixel / die.widthNm;
+            state.centerY += (double)delta.y * view.nmPerPixel / die.heightNm;
         }
-        app.zoom[layout] = zoom;
-        app.panX[layout] = panX;
-        app.panY[layout] = panY;
+        if (wheel != 0.0f || panning) view = computeGdsView(app, *ui.res, layout, die, body);
     }
 
-    static const float kOpacity[7] = {0.90f, 0.20f, 1.0f, 1.0f, 1.0f, 0.26f, 1.0f};
     ui.panel(body, th.light ? hexColor(0xFBF8F2) : hexColor(0x060F1A), 12.0f, th.line, 1.0f);
     if (app.settings.showGrid) {
         const ImU32 dot = th.light ? IM_COL32(120, 105, 88, 38) : IM_COL32(108, 150, 196, 34);
@@ -383,19 +481,30 @@ void drawGdsCanvas(UI& ui, Rect body) {
         }
     }
 
-    ui.dl->PushClipRect(body.min(), body.max(), true);
-    bool anyVisible = false;
-    for (int i = 6; i >= 0; --i) {
-        if (!app.layerVisible[i]) continue;
-        SDL_Texture* texture = ui.res->layerTexture(layout, i);
-        if (!texture) continue;
-        anyVisible = true;
-        const ImU32 tint = hexColor(layerColorFor(layout, i), (int)std::lround(kOpacity[i] * 255.0f));
-        ui.dl->AddImage((ImTextureID)(intptr_t)texture, imagePos,
-                        ImVec2(imagePos.x + imageSize.x, imagePos.y + imageSize.y), ImVec2(0.0f, 0.0f),
-                        ImVec2(1.0f, 1.0f), tint);
+    // The visible window goes to the exact-area rasterizer: one texture pixel
+    // per screen pixel, all visible layers already composited bottom to top.
+    ResourceCache::GdsJob job;
+    job.view.leftNm = view.leftNm;
+    job.view.topNm = view.topNm;
+    job.view.nmPerPixel = view.nmPerPixel;
+    job.view.width = view.width;
+    job.view.height = view.height;
+    for (int slot : kDrawOrder) {
+        if (app.layerVisible[slot]) job.order.push_back(slot);
     }
-    if (!anyVisible) {
+    for (int slot = 0; slot < (int)kLayers.size(); ++slot) {
+        job.styles[(size_t)slot] = {layerColorFor(layout, slot), kGdsOpacity[slot]};
+    }
+    if (!app.gdsViewDumpPath.empty()) dumpGdsView(app.gdsViewDumpPath, view, job.order);
+    ui.res->updateGdsViewport(job);
+
+    ui.dl->PushClipRect(body.min(), body.max(), true);
+    ImVec2 pmin, pmax;
+    if (ui.res->gdsViewportPlacement(job.view, view.x0, view.y0, pmin, pmax)) {
+        ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->gdsViewportTexture, pmin, pmax, ImVec2(0.0f, 0.0f),
+                        ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, 255));
+    }
+    if (job.order.empty()) {
         textMid(ui, body.x + body.w * 0.5f, body.y + body.h * 0.5f,
                 "Все слои GDS скрыты. Включите нужные слои слева.", th.muted, 12, false);
     }
@@ -406,12 +515,7 @@ void drawGdsCanvas(UI& ui, Rect body) {
         const std::vector<int> markerIssues = topologyIssueIndices(app, app.gdsTopologyFilter);
         if (!markerIssues.empty()) {
             auto screenFromGds = [&](double xUm, double yUm) -> ImVec2 {
-                const double xNorm = (xUm * 1000.0 - app.project.previewOriginXnm) /
-                                     (app.project.previewNmPerPixel * (double)sw);
-                const double yNorm = (app.project.previewTopYnm - yUm * 1000.0) /
-                                     (app.project.previewNmPerPixel * (double)sh);
-                return ImVec2(imagePos.x + (float)xNorm * imageSize.x,
-                              imagePos.y + (float)yNorm * imageSize.y);
+                return ImVec2(view.screenX(xUm * 1000.0), view.screenY(yUm * 1000.0));
             };
             auto markerRect = [&](const netlist::Issue& issue, float minSize) -> Rect {
                 const ImVec2 a = screenFromGds(issue.gdsUm.x0, issue.gdsUm.y1);
@@ -543,17 +647,26 @@ void drawGdsCanvas(UI& ui, Rect body) {
     ui.panel(infoRect, withAlpha(th.panel2, 0.92f), 8.0f, th.line, 1.0f);
     ui.textAligned(infoRect, infoText.c_str(), th.ink2, 9, true, 0.5f, 0.5f);
 
-    char zoomBuffer[32];
-    std::snprintf(zoomBuffer, sizeof(zoomBuffer), "%d%%", (int)std::lround(zoom * 100.0f));
     ui.panel(zoomPill, withAlpha(th.panel2, 0.92f), 8.0f, th.line, 1.0f);
     ui.textAligned(zoomPill, zoomBuffer, th.ink2, 10, true, 0.5f, 0.5f);
+
+    // "Пиксели": lock deep zoom to whole cells of the layout grid, so a
+    // PNG-derived mask is shown pixel for pixel instead of anti-aliased.
+    const bool gridKnown = ui.res->gdsScene.unitNm() > 0.0;
+    ui.panel(snapPill, withAlpha(th.panel2, 0.92f), 8.0f, th.line, 1.0f);
+    const Rect snapToggle{snapPill.x + 12.0f, snapPill.y, 30.0f, snapPill.h};
+    if (ui.toggle(snapToggle, app.settings.pixelSnap && gridKnown, gridKnown)) {
+        app.settings.pixelSnap = !app.settings.pixelSnap;
+        app.settingsDirty = true;
+    }
+    ui.textAligned({snapToggle.right() + 8.0f, snapPill.y, snapPill.right() - snapToggle.right() - 12.0f, snapPill.h},
+                   snapLabel, gridKnown ? th.ink2 : th.dim, 9, true, 0.0f, 0.5f);
+
     if (ui.button(fitButton, "Вписать", ButtonStyle::Default, Icon::Target, true, 9, true)) {
-        app.zoom[layout] = 1.0f;
-        app.panX[layout] = 0.0f;
-        app.panY[layout] = 0.0f;
+        app.gdsView[layout] = App::GdsView{};
     }
 
-    const char* hint = "Колесо — масштаб · правая кнопка — панорама";
+    const char* hint = "Колесо — масштаб к курсору · правая кнопка — панорама";
     const ImVec2 hintSize = ui.measure(hint, 9, false);
     const Rect hintRect{body.x + 14.0f, body.bottom() - 40.0f, hintSize.x + 22.0f, 26.0f};
     if (app.settings.showHints) {
@@ -855,11 +968,11 @@ void drawGdsSimulation(UI& ui) {
         if (count > 0) ++presentLayers;
     }
     char layerCountBuffer[32];
-    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / 7", presentLayers);
+    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / %d", presentLayers, (int)kLayers.size());
     textRightMid(ui, sidebarW - 14.0f, y + 9.0f, layerCountBuffer, th.dim, 9, false);
     y += 30.0f;
-    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, 7.0f * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
-    y += 7.0f * 38.0f + 10.0f;
+    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, (float)kLayers.size() * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
+    y += (float)kLayers.size() * 38.0f + 10.0f;
     ui.lineH(14.0f, sidebarW - 14.0f, y, th.lineSoft, 1.0f);
     y += 15.0f;
     ui.text(16.0f, y, "GDSII", th.dim, 9, true);
@@ -979,11 +1092,11 @@ void drawGdsViewer(UI& ui) {
         if (count > 0) ++presentLayers;
     }
     char layerCountBuffer[32];
-    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / 7", presentLayers);
+    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / %d", presentLayers, (int)kLayers.size());
     textRightMid(ui, sidebarW - 14.0f, y + 9.0f, layerCountBuffer, th.dim, 9, false);
     y += 30.0f;
-    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, 7.0f * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
-    y += 7.0f * 38.0f + 10.0f;
+    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, (float)kLayers.size() * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
+    y += (float)kLayers.size() * 38.0f + 10.0f;
     ui.lineH(14.0f, sidebarW - 14.0f, y, th.lineSoft, 1.0f);
     y += 15.0f;
     ui.text(16.0f, y, "GDSII", th.dim, 9, true);

@@ -9,12 +9,20 @@
 
 namespace netlist {
 
+// Power roles share one convention across metal and via layers: datatype 1
+// means VDD, datatype 2 means GND. Rails are polygons on the metal layer with
+// a power datatype; color-coded vias (red = VDD, green = GND) carry the same
+// datatypes on the via layer.
+enum class PowerRole : int { None = 0, Vdd = 1, Gnd = 2 };
+
 struct LayerMap {
     int diffusion = 1;
     int pockets = 2;
     int poly = 4;
     int metal = 5;
     int via = 6;
+    int vddDatatype = 1;  // metal datatype of the VDD rail, via datatype of red vias
+    int gndDatatype = 2;  // metal datatype of the GND rail, via datatype of green vias
 };
 
 enum class WellMode {
@@ -27,6 +35,7 @@ struct Options {
     WellMode wellMode = WellMode::PmosInside;
     double nmPerPixel = 100.0;
     std::size_t maxRasterPixels = 220000000;
+    bool powerAware = true; // use rails/power vias to seed nets and orient sources
     std::string sourcePath;
 };
 
@@ -66,6 +75,7 @@ struct Device {
     bool sourceDrainTied = false;
     bool depletionCandidate = false;
     int channelPixels = 0;
+    PowerRole sourcePower = PowerRole::None; // rail/power-via role of the source node
     BBox bboxUm;
 };
 
@@ -76,6 +86,7 @@ struct Net {
     int gateCount = 0;
     int tapCount = 0;
     bool isolated = false;
+    PowerRole power = PowerRole::None; // seeded by a rail or power vias
 };
 
 struct Counts {
@@ -94,6 +105,7 @@ struct Counts {
     int errors = 0;
     int warnings = 0;
     int infos = 0;
+    int powerSources = 0; // devices whose source sits on a power rail
 };
 
 struct Extraction {

@@ -28,6 +28,7 @@ void printUsage() {
         << "  --poly-layer N            номер слоя poly (по умолчанию 4)\n"
         << "  --metal-layer N           номер слоя metal (по умолчанию 5)\n"
         << "  --via-layer N             номер слоя vias (по умолчанию 6)\n"
+        << "  --no-power                не использовать рельсы/цветные vias как VDD/GND\n"
         << "  --print-issues N          вывести в консоль первые N проблем (по умолчанию 20, 0 — не выводить)\n"
         << "  --strict                  вернуть ненулевой код, если найдены ошибки (не предупреждения)\n"
         << "  --help                    показать эту справку\n";
@@ -112,6 +113,8 @@ int main(int argc, char** argv) {
                 std::cerr << "Неизвестный --well-mode: " << mode << "\n";
                 return 2;
             }
+        } else if (arg == "--no-power") {
+            options.powerAware = false;
         } else if (arg == "--diffusion-layer") {
             if (!parseInt(next("--diffusion-layer"), options.layers.diffusion)) {
                 std::cerr << "Неверный номер слоя diffusion\n";

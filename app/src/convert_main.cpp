@@ -1,5 +1,10 @@
 #include "gds.h"
+#include "gds_reader.h"
+#include "pixel_raster.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -21,6 +26,7 @@ double simplifyPixels = 0.0;
     bool includeAuxiliary = false;
     bool mergeColors = false;
     bool flipY = true;
+    bool verify = false;
     bool help = false;
 };
 
@@ -39,6 +45,7 @@ void printHelp() {
         << "  --simplify X          допуск RDP-упрощения контуров в пикселях (0 — без RDP)\n"
         << "  --alpha N             порог альфа-канала (128)\n"
         << "  --no-flip-y           не переворачивать изображение по вертикали\n"
+        << "  --verify              растрировать GDS обратно и сверить с масками пиксель в пиксель\n"
         << "  --help                эта справка\n";
 }
 
@@ -95,6 +102,8 @@ bool parseArguments(int argc, char** argv, Arguments& args, std::string& error) 
             }
         } else if (arg == "--no-flip-y") {
             args.flipY = false;
+        } else if (arg == "--verify") {
+            args.verify = true;
         } else {
             error = "неизвестный аргумент: " + arg;
             return false;
@@ -109,6 +118,73 @@ bool parseArguments(int argc, char** argv, Arguments& args, std::string& error) 
         return false;
     }
     return true;
+}
+
+// Rasterizes the written GDS back on the pixel grid of every source and
+// compares it with the PNG foreground: the conversion is exact when not a
+// single pixel differs. Returns the number of layers with differences.
+int verifyPixelExact(const std::filesystem::path& gdsPath, const std::vector<WizardSource>& sources,
+                     const gds::ConvertOptions& options) {
+    gdsio::Library library;
+    gdsio::LoadOptions loadOptions;
+    std::string loadError;
+    if (!gdsio::load(gdsPath, library, loadOptions, loadError)) {
+        std::cout << "Проверка: не удалось прочитать GDS: " << loadError << "\n";
+        return -1;
+    }
+    const double dbuNm = library.dbuMeters * 1e9;
+    const double pitchNm = (double)std::llround(options.micrometerPerPixel * 1000.0);
+    int failing = 0;
+    for (const WizardSource& source : sources) {
+        // Several masks may share a layer number (metal 5/0, VDD 5/1, GND
+        // 5/2): then only the source's own datatypes belong to it. Colored
+        // via patterns also carry datatype 1/2 for red and green vias.
+        const bool sharedLayer = std::count_if(sources.begin(), sources.end(), [&](const WizardSource& other) {
+                                      return other.level == source.level;
+                                  }) > 1;
+        auto belongs = [&](const gdsio::Polygon& polygon) {
+            if (polygon.layer != source.level) return false;
+            if (!sharedLayer) return true;
+            if (source.isPattern) return polygon.datatype == source.datatype || polygon.datatype == 1 || polygon.datatype == 2;
+            return polygon.datatype == source.datatype;
+        };
+        std::vector<uint8_t> mask;
+        int width = 0, height = 0;
+        std::string maskError;
+        if (!gds::loadMaskBinary(source.path, options, mask, width, height, maskError)) {
+            std::cout << "  " << source.fileName << ": проверка невозможна: " << maskError << "\n";
+            ++failing;
+            continue;
+        }
+        std::vector<gdsio::Polygon> polygons;
+        for (const gdsio::Polygon& polygon : library.polygons) {
+            if (belongs(polygon)) polygons.push_back(polygon);
+        }
+        pixel::Scene scene;
+        scene.setDbuToNm(dbuNm);
+        scene.setLayer(0, std::move(polygons));
+        // PNG row 0 is the top: y = height * pitch with the default flip.
+        pixel::View view;
+        view.topNm = (double)height * pitchNm;
+        view.nmPerPixel = pitchNm;
+        view.width = width;
+        view.height = height;
+        std::vector<uint8_t> coverage;
+        scene.coverage(0, view, coverage);
+        long long different = 0;
+        for (int row = 0; row < height; ++row) {
+            const int sourceRow = options.flipY ? row : height - 1 - row;
+            const uint8_t* expected = mask.data() + (size_t)sourceRow * (size_t)width;
+            const uint8_t* actual = coverage.data() + (size_t)row * (size_t)width;
+            for (int col = 0; col < width; ++col) {
+                if (actual[col] != expected[col] * 255u) ++different;
+            }
+        }
+        std::cout << "  " << source.fileName << ": " << (different == 0 ? "пиксельная точность подтверждена" :
+                  "ОТЛИЧАЕТСЯ пикселей") << " (" << different << " из " << (long long)width * height << ")\n";
+        if (different != 0) ++failing;
+    }
+    return failing;
 }
 
 } // namespace
@@ -157,12 +233,9 @@ int main(int argc, char** argv) {
             for (auto& source : sources) source.splitColors = false;
         }
     } else {
-        std::string guessedType;
-        int guessedLevel = 1;
-        bool guessedAuxiliary = false;
         const auto fileNameU8 = args.input.filename().u8string();
         const std::string fileNameUtf8(fileNameU8.begin(), fileNameU8.end());
-        const bool recognized = gds::guessMaskType(fileNameUtf8, guessedType, guessedLevel, guessedAuxiliary);
+        const gds::MaskTypeSpec* recognized = gds::guessMaskType(fileNameUtf8);
         if (!recognized && args.layerOverride < 0) {
             std::cerr << "Ошибка: тип слоя не распознан по имени файла. Укажите --layer N.\n";
             return 2;
@@ -197,6 +270,10 @@ int main(int argc, char** argv) {
     std::cout << "Источников: " << sources.size() << ", цветовых групп: " << stats.colorGroups
               << ", слоёв: " << stats.layers << ", полигонов: " << stats.polygons
               << ", 45°-контуров: " << stats.angleCount << ", пропущено: " << stats.skipped << "\n";
+    if (stats.vddVias > 0 || stats.gndVias > 0) {
+        std::cout << "  Виасы по цвету: VDD " << stats.vddVias << " (красные, datatype 1), GND "
+                  << stats.gndVias << " (зелёные, datatype 2)\n";
+    }
     if (!skipped.empty()) {
         std::cout << "Пропущенные файлы:\n";
         for (const auto& line : skipped) std::cout << "  " << line << "\n";
@@ -217,5 +294,12 @@ int main(int argc, char** argv) {
     std::cout << "Готово: " << args.output.string();
     if (!sizeError) std::cout << " (" << ((size + 1023) / 1024) << " КБ)";
     std::cout << "\n";
+    if (args.verify) {
+        const int failing = verifyPixelExact(args.output, sources, options);
+        std::cout << "Проверка пиксельной точности: "
+                  << (failing == 0 ? "пройдена, GDS совпадает с масками пиксель в пиксель" : "НЕ пройдена")
+                  << "\n";
+        if (failing != 0) return 5;
+    }
     return 0;
 }

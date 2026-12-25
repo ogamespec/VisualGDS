@@ -12,18 +12,28 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 
-const std::array<LayerMeta, 7> kLayers = {{
-    {"labels",    "Метки",       "GDS 10/0 · labels",    "Метки",              1284, 10, 0xDCE7F5, 0x1B2333, 0xDCE7F5, true},
-    {"modules",   "Модули",      "GDS 11/0 · regions",   "Модули",               96, 11, 0x7C92B2, 0x657B95, 0x7C92B2, false},
-    {"vias",      "Виасы",       "GDS 6/0 · vias",       "Виасы",             22140,  6, 0x44E3A1, 0x11A37F, 0x44E3A1, true},
-    {"metal",     "Металл 1",    "GDS 5/0 · m1",         "Металл 1",           9812,  5, 0x5CB8FF, 0x2F6FD8, 0x5CB8FF, true},
-    {"poly",      "Поликремний", "GDS 4/0 · poly",       "Поликремний",        8641,  4, 0xFF6FB5, 0xD1348C, 0xFF6FB5, true},
-    {"pockets",   "Карманы",     "GDS 2/0 · wells",      "Карман (well)",        38,  2, 0x6D62FF, 0x8F66E8, 0x6D62FF, true},
-    {"diffusion", "Диффузия",    "GDS 1/0 · diffusion",  "Диффузия",           7436,  1, 0xFFC857, 0xE3A41B, 0xFFC857, true},
+const std::array<LayerMeta, 12> kLayers = {{
+    {"labels",    "Метки",       "GDS 10/0 · labels",    "Метки",              1284, 10, 0, 0xDCE7F5, 0x1B2333, 0xDCE7F5, true},
+    {"modules",   "Модули",      "GDS 11/0 · regions",   "Модули",               96, 11, 0, 0x7C92B2, 0x657B95, 0x7C92B2, false},
+    {"vias",      "Виасы",       "GDS 6/0 · vias",       "Виасы",             22140,  6, 0, 0x44E3A1, 0x11A37F, 0x44E3A1, true},
+    {"metal",     "Металл 1",    "GDS 5/0 · m1",         "Металл 1",           9812,  5, 0, 0x5CB8FF, 0x2F6FD8, 0x5CB8FF, true},
+    {"poly",      "Поликремний", "GDS 4/0 · poly",       "Поликремний",        8641,  4, 0, 0xFF6FB5, 0xD1348C, 0xFF6FB5, true},
+    {"pockets",   "Карманы",     "GDS 2/0 · wells",      "Карман (well)",        38,  2, 0, 0x6D62FF, 0x8F66E8, 0x6D62FF, true},
+    {"diffusion", "Диффузия",    "GDS 1/0 · diffusion",  "Диффузия",           7436,  1, 0, 0xFFC857, 0xE3A41B, 0xFFC857, true},
+    {"metal2",    "Металл 2",    "GDS 7/0 · m2",         "Металл 2",              0,  7, 0, 0xFFB65C, 0xD98A1B, 0xFFB65C, true},
+    {"metal3",    "Металл 3",    "GDS 9/0 · m3",         "Металл 3",              0,  9, 0, 0xB48CFF, 0x8A5CD9, 0xB48CFF, true},
+    {"vias2",     "Виасы 2",     "GDS 8/0 · vias2",      "Виасы 2",               0,  8, 0, 0x4CC9E3, 0x1B8FA3, 0x4CC9E3, true},
+    {"vdd",       "Питание",     "GDS 5/1 · vdd",        "Питание (VDD)",         0,  5, 1, 0x40E39C, 0x0B8B5E, 0x40E39C, true},
+    {"gnd",       "Земля",       "GDS 5/2 · gnd",        "Земля (GND)",           0,  5, 2, 0xFF687C, 0xD33A4B, 0xFF687C, true},
 }};
+
+// Slot indices, bottom → top: diffusion, pockets, poly, metal, vdd, gnd,
+// vias, metal2, vias2, metal3, modules, labels.
+const std::array<int, 12> kDrawOrder = {{6, 5, 4, 3, 10, 11, 2, 7, 9, 8, 1, 0}};
 
 namespace {
 
@@ -124,6 +134,10 @@ bool sameSourcePath(const std::filesystem::path& a, const std::filesystem::path&
 
 App::App() = default;
 
+App::~App() {
+    if (wizardJobThread.joinable()) wizardJobThread.join();
+}
+
 void App::init(const std::filesystem::path& dataDirectory) {
     dataDir = dataDirectory;
     exportDir = dataDir / "exports";
@@ -147,7 +161,7 @@ int App::layerCount(int index) const {
 }
 
 void App::setGdsProject(const std::filesystem::path& sourcePath, const std::string& cellName,
-                        int polygons, int layerCountValue, const std::array<int, 7>& layerCounts,
+                        int polygons, int layerCountValue, const std::array<int, 12>& layerCounts,
                         int ignoredLayerCount, const std::string& ignoredLayers,
                         double dbuMeters, double widthUm, double heightUm,
                         double previewOriginXnm, double previewTopYnm, double previewNmPerPixel) {
@@ -185,6 +199,7 @@ void App::setGdsProject(const std::filesystem::path& sourcePath, const std::stri
         zoom[i] = 1.0f;
         panX[i] = 0.0f;
         panY[i] = 0.0f;
+        gdsView[i] = GdsView{};
     }
 }
 
@@ -207,6 +222,7 @@ void App::activateDemoProject() {
         zoom[i] = 1.0f;
         panX[i] = 0.0f;
         panY[i] = 0.0f;
+        gdsView[i] = GdsView{};
     }
     resetSim(true);
 }
@@ -265,8 +281,6 @@ void App::seedContent() {
         {1039, "Сверить 3via-переходы", "Отчёт: 118 переходов, 0 разрывов, 2 кандидата на ручную проверку.", "done", "agent-sm83-01", "13:48", "vias", "отчёт · 118 переходов"},
     };
     nextTaskId = 1043;
-
-    resetWizardPresets();
 }
 
 void App::loadSettings() {
@@ -284,6 +298,7 @@ void App::loadSettings() {
         else if (key == "showGrid") settings.showGrid = readBool(value);
         else if (key == "autoScrollWaves") settings.autoScrollWaves = readBool(value);
         else if (key == "showHints") settings.showHints = readBool(value);
+        else if (key == "pixelSnap") settings.pixelSnap = readBool(value);
         else if (key == "runDelayMs") settings.runDelayMs = std::clamp(std::atoi(value.c_str()), 40, 2000);
         else if (key == "runMultiplier") {
             int v = std::atoi(value.c_str());
@@ -301,6 +316,7 @@ void App::saveSettings() const {
     out << "showGrid=" << (settings.showGrid ? 1 : 0) << '\n';
     out << "autoScrollWaves=" << (settings.autoScrollWaves ? 1 : 0) << '\n';
     out << "showHints=" << (settings.showHints ? 1 : 0) << '\n';
+    out << "pixelSnap=" << (settings.pixelSnap ? 1 : 0) << '\n';
     out << "runDelayMs=" << settings.runDelayMs << '\n';
     out << "runMultiplier=" << settings.runMultiplier << '\n';
     out << "apiEnabled=" << (settings.apiEnabled ? 1 : 0) << '\n';
@@ -515,6 +531,7 @@ void App::stepSim() {
 void App::tick(float dt) {
     if (toastTimer > 0.0f) toastTimer = std::max(0.0f, toastTimer - dt);
     if (settingsSavedFlash > 0.0f) settingsSavedFlash = std::max(0.0f, settingsSavedFlash - dt);
+    drainWizardJob();
     if (!running) return;
     const float interval = std::max(0.03f, settings.runDelayMs / 1000.0f) / std::max(1, settings.runMultiplier);
     runAccum += dt;
@@ -707,28 +724,32 @@ bool App::exportVCD(const std::filesystem::path& path) const {
     return true;
 }
 
-void App::resetWizardPresets() {
-    wizardSources.clear();
-    if (!assetDir.empty()) {
-        for (const auto& layer : kLayers) {
-            WizardSource src;
-            src.path = assetDir / "sources" / ("sm83_" + std::string(layer.key) + ".png");
-            src.fileName = "sm83_" + std::string(layer.key) + ".png";
-            src.type = layer.type;
-            src.level = layer.level;
-            src.color = layer.colorV1;
-            src.isPattern = std::string(layer.key) == "vias";
-            src.fromPreset = true;
-            src.auxiliary = std::string(layer.key) == "labels" || std::string(layer.key) == "modules";
-            src.splitColors = !src.auxiliary;
-            src.layerKey = layer.key;
-            wizardSources.push_back(std::move(src));
-        }
+namespace {
+
+// Auto output name: the recovered Topo sets are recognized by a filename
+// substring so repeated conversions overwrite their own previous result.
+std::filesystem::path wizardAutoOutputPath(const App& app) {
+    bool hasSm83 = false, has2A03 = false, has2C02 = false, has6502 = false;
+    for (const WizardSource& source : app.wizardSources) {
+        const std::string name = toLowerCopy(source.fileName);
+        hasSm83 |= name.find("sm83") != std::string::npos;
+        has2A03 |= name.find("2a03") != std::string::npos;
+        has2C02 |= name.find("2c02") != std::string::npos;
+        has6502 |= name.find("6502") != std::string::npos;
     }
-    wizardDone = false;
-    wizardSkipped = 0;
-    wizardColorGroups = 0;
-    wizardWarning.clear();
+    const char* outputName = hasSm83 ? "sm83_from_png.gds"
+        : has2A03 ? "2A03G_from_png.gds"
+        : has2C02 ? "2C02G_from_png.gds"
+        : has6502 ? "6502_from_png.gds"
+        : "masks_from_png.gds";
+    return app.exportDir / outputName;
+}
+
+} // namespace
+
+std::filesystem::path App::wizardTargetPath() const {
+    if (!wizardOutputOverride.empty()) return wizardOutputOverride;
+    return wizardAutoOutputPath(*this);
 }
 
 bool App::addWizardSourceFromDialog() {
@@ -759,6 +780,7 @@ bool App::addWizardSourceFromDialog() {
     wizardSkipped = 0;
     wizardColorGroups = 0;
     wizardWarning.clear();
+    ++wizardPreviewStamp;
     return true;
 }
 
@@ -769,42 +791,106 @@ bool App::runWizardConversion() {
     }
     std::error_code ec;
     std::filesystem::create_directories(exportDir, ec);
-    bool hasSm83 = false, has2A03 = false, has2C02 = false, has6502 = false;
-    for (const auto& source : wizardSources) {
-        const std::string name = toLowerCopy(source.fileName);
-        hasSm83 |= name.find("sm83") != std::string::npos;
-        has2A03 |= name.find("2a03") != std::string::npos;
-        has2C02 |= name.find("2c02") != std::string::npos;
-        has6502 |= name.find("6502") != std::string::npos;
-    }
-    const char* outputName = hasSm83 ? "sm83_from_png.gds"
-        : has2A03 ? "2A03G_from_png.gds"
-        : has2C02 ? "2C02G_from_png.gds"
-        : has6502 ? "6502_from_png.gds"
-        : "masks_from_png.gds";
-    const auto output = exportDir / outputName;
+    const std::filesystem::path output = wizardAutoOutputPath(*this);
     gds::ConvertStats stats;
     const bool ok = gds::convertSourcesToGds(wizardSources, output, stats);
-    if (ok) {
+    WizardJobResult result;
+    result.ok = ok;
+    result.output = output;
+    result.polygons = stats.polygons;
+    result.angleCount = stats.angleCount;
+    result.skipped = stats.skipped;
+    result.colorGroups = stats.colorGroups;
+    result.vddVias = stats.vddVias;
+    result.gndVias = stats.gndVias;
+    result.warning = stats.warnings.empty() ? std::string() : stats.warnings.front();
+    result.error = stats.error;
+    applyWizardJobResult(result);
+    return ok;
+}
+
+bool App::startWizardConversion(const std::filesystem::path& output) {
+    if (wizardSources.empty()) {
+        showToast("Добавьте PNG-маски для конвертации");
+        return false;
+    }
+    int expected = 0;
+    if (!wizardJobState.compare_exchange_strong(expected, 1)) return false;
+    if (wizardJobThread.joinable()) wizardJobThread.join();
+    const std::vector<WizardSource> snapshot = wizardSources;
+    std::error_code ec;
+    std::filesystem::create_directories(output.parent_path(), ec);
+    wizardProgress = 0.0f;
+    wizardJobProgress = 0.0f;
+    wizardDone = false;
+    wizardWarning.clear();
+    wizardJobThread = std::thread([this, snapshot, output]() {
+        gds::ConvertStats stats;
+        std::function<void(float)> progress = [this](float value) {
+            wizardJobProgress.store(value, std::memory_order_relaxed);
+        };
+        const bool ok = gds::convertSourcesToGds(snapshot, output, stats, gds::ConvertOptions{}, &progress);
+        WizardJobResult result;
+        result.ok = ok;
+        result.output = output;
+        result.polygons = stats.polygons;
+        result.angleCount = stats.angleCount;
+        result.skipped = stats.skipped;
+        result.colorGroups = stats.colorGroups;
+        result.vddVias = stats.vddVias;
+        result.gndVias = stats.gndVias;
+        result.warning = stats.warnings.empty() ? std::string() : stats.warnings.front();
+        result.error = stats.error;
+        {
+            std::lock_guard<std::mutex> lock(wizardJobMutex);
+            wizardJobResult = std::move(result);
+        }
+        wizardJobState.store(2, std::memory_order_release);
+    });
+    return true;
+}
+
+void App::drainWizardJob() {
+    const int state = wizardJobState.load(std::memory_order_acquire);
+    if (state == 1) {
+        wizardProgress = wizardJobProgress.load(std::memory_order_relaxed);
+        return;
+    }
+    if (state != 2) return;
+    if (wizardJobThread.joinable()) wizardJobThread.join();
+    WizardJobResult result;
+    {
+        std::lock_guard<std::mutex> lock(wizardJobMutex);
+        result = std::move(wizardJobResult);
+        wizardJobResult = WizardJobResult{};
+    }
+    wizardJobState.store(0, std::memory_order_relaxed);
+    wizardProgress = 0.0f;
+    applyWizardJobResult(result);
+}
+
+void App::applyWizardJobResult(const WizardJobResult& result) {
+    if (result.ok) {
         wizardDone = true;
-        wizardOutput = output.string();
-        wizardPolygons = stats.polygons;
-        wizardAngleCount = stats.angleCount;
-        wizardSkipped = stats.skipped;
-        wizardColorGroups = stats.colorGroups;
-        wizardWarning = stats.warnings.empty() ? std::string() : stats.warnings.front();
+        wizardOutput = result.output.string();
+        wizardPolygons = result.polygons;
+        wizardAngleCount = result.angleCount;
+        wizardSkipped = result.skipped;
+        wizardColorGroups = result.colorGroups;
+        wizardVddVias = result.vddVias;
+        wizardGndVias = result.gndVias;
+        wizardWarning = result.warning;
         wizardProgress = 1.0f;
-        if (stats.skipped > 0) {
-            showToast("GDS сохранён, но пропущено контуров: " + std::to_string(stats.skipped));
+        if (result.skipped > 0) {
+            showToast("GDS сохранён, но пропущено контуров: " + std::to_string(result.skipped));
         } else {
-            showToast("GDS сохранён: " + output.filename().string());
+            showToast("GDS сохранён: " + result.output.filename().string());
         }
     } else {
         wizardDone = false;
-        wizardWarning = stats.error.empty() ? "не удалось прочитать PNG" : stats.error;
+        wizardWarning = result.error.empty() ? "не удалось прочитать PNG" : result.error;
         showToast("Не удалось конвертировать: " + wizardWarning);
     }
-    return ok;
 }
 
 bool App::extractGds(const std::filesystem::path& path) {

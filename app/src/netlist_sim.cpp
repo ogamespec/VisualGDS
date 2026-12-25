@@ -17,6 +17,7 @@ struct NetMetrics {
     std::vector<int> nmos;
     std::vector<int> pmos;
     std::vector<int> taps;
+    std::vector<int> power; // netlist::PowerRole per net id
 };
 
 NetMetrics collectMetrics(const netlist::Extraction& extraction) {
@@ -36,11 +37,13 @@ NetMetrics collectMetrics(const netlist::Extraction& extraction) {
     m.nmos.assign(n, 0);
     m.pmos.assign(n, 0);
     m.taps.assign(n, 0);
+    m.power.assign(n, 0);
     for (const netlist::Net& net : extraction.nets) {
         if (net.id <= 0 || net.id > m.count) continue;
         m.terminals[(std::size_t)net.id] += std::max(0, net.terminalCount);
         m.gates[(std::size_t)net.id] += std::max(0, net.gateCount);
         m.taps[(std::size_t)net.id] += std::max(0, net.tapCount);
+        m.power[(std::size_t)net.id] = (int)net.power;
     }
     for (const netlist::Device& device : extraction.devices) {
         if (device.source > 0 && device.source <= m.count) {
@@ -86,10 +89,20 @@ std::vector<Candidate> sortedCandidates(const NetMetrics& metrics, RoleKind kind
         const std::size_t ia = (std::size_t)a;
         const std::size_t ib = (std::size_t)b;
         if (kind == RoleKind::Vdd) {
+            // Geometry-derived power nets go first: they are certain, the
+            // pmos-terminal heuristic is only a guess.
+            if ((metrics.power[ia] == (int)netlist::PowerRole::Vdd) !=
+                (metrics.power[ib] == (int)netlist::PowerRole::Vdd)) {
+                return metrics.power[ia] == (int)netlist::PowerRole::Vdd;
+            }
             if (metrics.pmos[ia] != metrics.pmos[ib]) return metrics.pmos[ia] > metrics.pmos[ib];
             if (metrics.terminals[ia] != metrics.terminals[ib]) return metrics.terminals[ia] > metrics.terminals[ib];
             if (metrics.gates[ia] != metrics.gates[ib]) return metrics.gates[ia] > metrics.gates[ib];
         } else if (kind == RoleKind::Vss) {
+            if ((metrics.power[ia] == (int)netlist::PowerRole::Gnd) !=
+                (metrics.power[ib] == (int)netlist::PowerRole::Gnd)) {
+                return metrics.power[ia] == (int)netlist::PowerRole::Gnd;
+            }
             if (metrics.nmos[ia] != metrics.nmos[ib]) return metrics.nmos[ia] > metrics.nmos[ib];
             if (metrics.terminals[ia] != metrics.terminals[ib]) return metrics.terminals[ia] > metrics.terminals[ib];
             if (metrics.gates[ia] != metrics.gates[ib]) return metrics.gates[ia] > metrics.gates[ib];
@@ -154,7 +167,25 @@ Mapping autoMapping(const netlist::Extraction& extraction) {
     const NetMetrics metrics = collectMetrics(extraction);
     if (metrics.count <= 0) return mapping;
 
-    if (hasPmos(extraction)) {
+    // Geometry-derived power nets win over the terminal-count heuristics.
+    auto bestPowerNet = [&](netlist::PowerRole role, int excluded) {
+        int best = 0;
+        int bestTerminals = -1;
+        for (const netlist::Net& net : extraction.nets) {
+            if (net.power != role || net.id == excluded) continue;
+            if (net.terminalCount > bestTerminals) {
+                bestTerminals = net.terminalCount;
+                best = net.id;
+            }
+        }
+        return best;
+    };
+    const int vddPower = bestPowerNet(netlist::PowerRole::Vdd, 0);
+    const int vssPower = bestPowerNet(netlist::PowerRole::Gnd, vddPower);
+    if (vddPower > 0 && vssPower > 0) {
+        mapping.vddNet = vddPower;
+        mapping.vssNet = vssPower;
+    } else if (hasPmos(extraction)) {
         int vdd = 0;
         int vddScore = -1;
         for (int id = 1; id <= metrics.count; ++id) {

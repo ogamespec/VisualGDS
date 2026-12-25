@@ -251,15 +251,15 @@ void layoutCockpit(UI& ui) {
         const float x0 = 0.0f;
         float y = workspaceTop;
         ui.text(x0 + 12.0f, y + 14.0f, "Слои", th.ink, 12, true);
-        textMid(ui, x0 + 12.0f + ui.measure("Слои", 12, true).x + 7.0f, y + 21.0f, "7", th.dim, 10, false);
+        textMid(ui, x0 + 12.0f + ui.measure("Слои", 12, true).x + 7.0f, y + 21.0f, std::to_string(kLayers.size()).c_str(), th.dim, 10, false);
         if (ui.iconButton({leftW - 36.0f, y + 10.0f, 24.0f, 24.0f}, Icon::Sliders, th.muted, th.hover)) {
             app.modal = ModalKind::Settings;
         }
         ui.lineH(x0, leftW, y + 42.0f, th.lineSoft, 1.0f);
         y += 42.0f;
-        const float layerRowH = clampf((workspaceH - 208.0f - 150.0f) / 7.0f, 28.0f, 40.0f);
+        const float layerRowH = clampf((workspaceH - 208.0f - 150.0f) / (float)kLayers.size(), 28.0f, 40.0f);
         const bool showHint = workspaceH > 560.0f;
-        const float listH = 7.0f * layerRowH + (showHint ? 28.0f : 0.0f);
+        const float listH = (float)kLayers.size() * layerRowH + (showHint ? 28.0f : 0.0f);
         drawLayersList(ui, {x0, y, leftW, listH}, 0, layerRowH, 12, true, showHint);
         y += listH;
 
@@ -981,12 +981,12 @@ void layoutStudio(UI& ui) {
         int visibleLayers = 0;
         for (bool v : app.layerVisible) if (v) ++visibleLayers;
         char cnt[16];
-        std::snprintf(cnt, sizeof(cnt), "%d / 7", visibleLayers);
+        std::snprintf(cnt, sizeof(cnt), "%d / %d", visibleLayers, (int)kLayers.size());
         textMid(ui, tx + ui.measure("Слои", 12, true).x + 7.0f, y + 11.0f, cnt, th.dim, 9, false);
         ui.icon(Icon::Eye, {dockCard.right() - 28.0f, y + 4.0f, 14.0f, 14.0f}, th.muted, 1.5f);
         y += 26.0f;
-        drawLayersList(ui, {dockCard.x, y, dockCard.w, 7.0f * layerRowH}, 2, layerRowH, 11, true, false);
-        y += 7.0f * layerRowH + 4.0f;
+        drawLayersList(ui, {dockCard.x, y, dockCard.w, (float)kLayers.size() * layerRowH}, 2, layerRowH, 11, true, false);
+        y += (float)kLayers.size() * layerRowH + 4.0f;
         ui.lineH(dockCard.x, dockCard.right(), y, th.lineSoft, 1.0f);
         y += padS;
 

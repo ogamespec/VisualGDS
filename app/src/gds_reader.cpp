@@ -688,4 +688,27 @@ std::filesystem::path pickGdsFile() {
 #endif
 }
 
+std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested) {
+#ifdef _WIN32
+    std::vector<wchar_t> buffer(32768, L'\0');
+    const std::wstring suggestedW = suggested.wstring();
+    if (!suggestedW.empty() && suggestedW.size() < buffer.size() - 1) {
+        std::copy(suggestedW.begin(), suggestedW.end(), buffer.begin());
+    }
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFilter = L"GDSII\0*.gds\0Все файлы\0*.*\0";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = (DWORD)buffer.size();
+    dialog.lpstrTitle = L"Сохранить GDS как";
+    dialog.lpstrDefExt = L"gds";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&dialog)) return {};
+    return std::filesystem::path(buffer.data());
+#else
+    (void)suggested;
+    return {};
+#endif
+}
+
 } // namespace gdsio

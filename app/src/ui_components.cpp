@@ -530,9 +530,9 @@ void drawCanvasBody(UI& ui, Rect body, int layout) {
         }
     }
     ui.dl->PushClipRect(body.min(), body.max(), true);
-    for (int i = 6; i >= 0; --i) {
-        if (!app.layerVisible[i]) continue;
-        SDL_Texture* texture = ui.res->layerTexture(layout, i);
+    for (int slot : kDrawOrder) {
+        if (!app.layerVisible[slot]) continue;
+        SDL_Texture* texture = ui.res->layerTexture(layout, slot);
         if (texture) ui.dl->AddImage(texId(texture), imagePos, ImVec2(imagePos.x + imageSize.x, imagePos.y + imageSize.y));
     }
     if (!isLight) {
@@ -595,7 +595,7 @@ void drawCanvasBody(UI& ui, Rect body, int layout) {
         int visibleLayers = 0;
         for (bool v : app.layerVisible) if (v) ++visibleLayers;
         char count[16];
-        std::snprintf(count, sizeof(count), "%d / 7", visibleLayers);
+        std::snprintf(count, sizeof(count), "%d / %d", visibleLayers, (int)kLayers.size());
         const ImVec2 cs = ui.measure(count, 10, false);
         ui.text(paletteRect.right() - 32.0f - cs.x, paletteRect.y + 10.0f, count, th.dim, 10, false);
         ui.icon(Icon::Eye, {paletteRect.right() - 28.0f, paletteRect.y + 10.0f, 14.0f, 14.0f}, th.muted, 1.5f);

@@ -1,11 +1,13 @@
 #include "ui_core.h"
 
+#include "gds.h"
 #include "gds_view.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 // The layouts are authored in compact logical pixels. Rasterise and draw every
@@ -276,7 +278,7 @@ void ResourceCache::loadScene(int layout) {
     scene.attempted = true;
     if (!renderer || assetDir.empty()) return;
     const std::filesystem::path dir = assetDir / ("scene" + std::to_string(layout + 1));
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < (int)kLayers.size(); ++i) {
         const auto path = dir / (std::string("layer-") + kLayers[i].key + ".png");
         scene.layers[i] = loadPngTexture(renderer, path.string());
         if (!scene.layers[i]) continue;
@@ -296,61 +298,110 @@ void ResourceCache::loadScene(int layout) {
     scene.loaded = true;
 }
 
+ResourceCache::~ResourceCache() {
+    stopGdsWorker();
+    if (wizardPreviewThread.joinable()) wizardPreviewThread.join();
+    if (wizardPreview) SDL_DestroyTexture(wizardPreview);
+    if (gdsViewportTexture) SDL_DestroyTexture(gdsViewportTexture);
+}
+
+void ResourceCache::updateWizardPreview(const App& app, uint32_t backgroundRgb) {
+    const uint64_t stamp = app.wizardPreviewStamp;
+    if (wizardPreviewBuilding) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(wizardPreviewMutex);
+            done = wizardPreviewJobDone;
+        }
+        if (done) {
+            if (wizardPreviewThread.joinable()) wizardPreviewThread.join();
+            wizardPreviewBuilding = false;
+            std::lock_guard<std::mutex> lock(wizardPreviewMutex);
+            wizardPreviewJobDone = false;
+            const bool ok = !wizardPreviewPixels.empty() && wizardPreviewPendingWidth > 0 && renderer;
+            if (ok) {
+                if (wizardPreview) SDL_DestroyTexture(wizardPreview);
+                wizardPreview = nullptr;
+                SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                                         SDL_TEXTUREACCESS_STATIC,
+                                                         wizardPreviewPendingWidth,
+                                                         wizardPreviewPendingHeight);
+                if (texture) {
+                    SDL_UpdateTexture(texture, nullptr, wizardPreviewPixels.data(),
+                                      wizardPreviewPendingWidth * 4);
+                    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+                    wizardPreview = texture;
+                    wizardPreviewWidth = wizardPreviewPendingWidth;
+                    wizardPreviewHeight = wizardPreviewPendingHeight;
+                    wizardPreviewReadyStamp = wizardPreviewPendingStamp;
+                }
+            } else {
+                // Keep the previous picture; remember the stamp so a failed
+                // build is not retried until the sources change again.
+                wizardPreviewReadyStamp = wizardPreviewPendingStamp;
+            }
+            wizardPreviewPixels.clear();
+            wizardPreviewPendingWidth = 0;
+            wizardPreviewPendingHeight = 0;
+        }
+    }
+    if (!wizardPreviewBuilding && stamp != wizardPreviewReadyStamp && !app.wizardSources.empty()) {
+        // Launch a composite job over a snapshot; further edits just move the
+        // stamp and re-run once this job completes.
+        const std::vector<WizardSource> snapshot = app.wizardSources;
+        const uint64_t jobStamp = stamp;
+        wizardPreviewBackground = backgroundRgb;
+        wizardPreviewBuilding = true;
+        wizardPreviewPixels.clear();
+        wizardPreviewPendingStamp = jobStamp;
+        wizardPreviewThread = std::thread([this, snapshot, jobStamp, backgroundRgb]() {
+            std::vector<uint32_t> pixels;
+            int width = 0;
+            int height = 0;
+            const bool ok = gds::composePreviewRaster(snapshot, 760, backgroundRgb, pixels, width, height);
+            std::lock_guard<std::mutex> lock(wizardPreviewMutex);
+            wizardPreviewPixels.clear();
+            if (ok) {
+                wizardPreviewPixels = std::move(pixels);
+                wizardPreviewPendingWidth = width;
+                wizardPreviewPendingHeight = height;
+            } else {
+                wizardPreviewPendingWidth = 0;
+                wizardPreviewPendingHeight = 0;
+            }
+            wizardPreviewPendingStamp = jobStamp;
+            wizardPreviewJobDone = true;
+        });
+    }
+}
+
+namespace {
+
+bool sameGdsJob(const ResourceCache::GdsJob& a, const ResourceCache::GdsJob& b) {
+    const pixel::View& x = a.view;
+    const pixel::View& y = b.view;
+    return x.width == y.width && x.height == y.height && x.leftNm == y.leftNm && x.topNm == y.topNm &&
+           x.nmPerPixel == y.nmPerPixel && a.order == b.order && a.styles == b.styles;
+}
+
+} // namespace
+
 bool ResourceCache::loadGdsProject(const std::filesystem::path& path, App& app, std::string& error) {
     if (!renderer) {
         error = "нет SDL-рендерера для просмотра GDS";
         return false;
     }
     gdsview::Preview preview;
+    preview.keepPolygons = true;
+    preview.rasterizeMasks = false; // the canvas rasterizes its visible window itself
     if (!gdsview::loadPreview(path, preview, error)) return false;
 
-    std::array<SDL_Texture*, 7> created{};
-    auto cleanup = [&]() {
-        for (SDL_Texture*& texture : created) {
-            if (texture) {
-                SDL_DestroyTexture(texture);
-                texture = nullptr;
-            }
-        }
-    };
-    std::vector<uint8_t> pixels((size_t)preview.width * (size_t)preview.height * 4u, 0);
-    const size_t pixelCount = (size_t)preview.width * (size_t)preview.height;
-    for (int slot = 0; slot < 7; ++slot) {
-        if (preview.masks[(size_t)slot].empty()) continue;
-        const std::vector<uint8_t>& mask = preview.masks[(size_t)slot];
-        for (size_t i = 0; i < pixelCount; ++i) {
-            const size_t offset = i * 4u;
-            if (mask[i]) {
-                pixels[offset] = 255;
-                pixels[offset + 1] = 255;
-                pixels[offset + 2] = 255;
-                pixels[offset + 3] = 255;
-            } else {
-                pixels[offset] = 0;
-                pixels[offset + 1] = 0;
-                pixels[offset + 2] = 0;
-                pixels[offset + 3] = 0;
-            }
-        }
-        SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
-                                                 preview.width, preview.height);
-        if (!texture) {
-            cleanup();
-            error = std::string("не удалось создать текстуру слоя: ") + SDL_GetError();
-            return false;
-        }
-        if (!SDL_UpdateTexture(texture, nullptr, pixels.data(), preview.width * 4) ||
-            !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)) {
-            SDL_DestroyTexture(texture);
-            cleanup();
-            error = std::string("не удалось загрузить геометрию GDS в текстуру");
-            return false;
-        }
-        created[(size_t)slot] = texture;
-    }
-
     clearGdsProject();
-    gdsLayers = created;
+    gdsDbuToNm = preview.dbuMeters * 1e9;
+    gdsScene.setDbuToNm(gdsDbuToNm);
+    for (int slot = 0; slot < (int)kLayers.size(); ++slot) {
+        gdsScene.setLayer(slot, std::move(preview.slotPolygons[(size_t)slot]));
+    }
     gdsWidth = preview.width;
     gdsHeight = preview.height;
     gdsLoaded = true;
@@ -363,24 +414,170 @@ bool ResourceCache::loadGdsProject(const std::filesystem::path& path, App& app, 
 }
 
 void ResourceCache::clearGdsProject() {
-    for (SDL_Texture*& texture : gdsLayers) {
-        if (texture) {
-            SDL_DestroyTexture(texture);
-            texture = nullptr;
-        }
+    stopGdsWorker();
+    if (gdsViewportTexture) {
+        SDL_DestroyTexture(gdsViewportTexture);
+        gdsViewportTexture = nullptr;
     }
+    gdsViewportTextureWidth = 0;
+    gdsViewportTextureHeight = 0;
+    gdsScene.clear();
+    for (GdsFrame& frame : gdsFrames) {
+        frame.rgba.clear();
+        frame.rgba.shrink_to_fit();
+        frame.view = {};
+    }
+    gdsFrameStates.fill(GdsFrameState::Free);
+    gdsReadyFrame = -1;
+    gdsShownFrame = -1;
+    gdsJobQueued = false;
+    gdsQueuedFrame = -1;
+    gdsRequestedValid = false;
     gdsLoaded = false;
     gdsWidth = 0;
     gdsHeight = 0;
+    gdsDbuToNm = 1.0;
+}
+
+void ResourceCache::stopGdsWorker() {
+    {
+        std::lock_guard<std::mutex> lock(gdsWorkerMutex);
+        gdsWorkerStop = true;
+    }
+    gdsWorkerCv.notify_all();
+    if (gdsWorker.joinable()) gdsWorker.join();
+    gdsWorkerStop = false;
+}
+
+void ResourceCache::gdsWorkerLoop() {
+    std::unique_lock<std::mutex> lock(gdsWorkerMutex);
+    for (;;) {
+        gdsWorkerCv.wait(lock, [this] { return gdsWorkerStop || gdsJobQueued; });
+        if (gdsWorkerStop) return;
+        const GdsJob job = gdsQueuedJob;
+        const int frame = gdsQueuedFrame;
+        gdsJobQueued = false;
+        lock.unlock();
+        bool ok = true;
+        try {
+            gdsScene.render(job.view, job.order, job.styles.data(), gdsFrames[(size_t)frame].rgba);
+        } catch (...) {
+            ok = false;
+        }
+        lock.lock();
+        if (ok) {
+            gdsFrames[(size_t)frame].view = job.view;
+            if (gdsReadyFrame >= 0) gdsFrameStates[(size_t)gdsReadyFrame] = GdsFrameState::Free;
+            gdsReadyFrame = frame;
+            gdsFrameStates[(size_t)frame] = GdsFrameState::Ready;
+        } else {
+            gdsFrameStates[(size_t)frame] = GdsFrameState::Free;
+        }
+    }
+}
+
+void ResourceCache::uploadGdsFrame(size_t frame) {
+    const GdsFrame& data = gdsFrames[frame];
+    if (data.rgba.empty() || !renderer) return;
+    if (!gdsViewportTexture || gdsViewportTextureWidth != data.view.width ||
+        gdsViewportTextureHeight != data.view.height) {
+        if (gdsViewportTexture) SDL_DestroyTexture(gdsViewportTexture);
+        gdsViewportTexture = nullptr;
+        gdsViewportTextureWidth = data.view.width;
+        gdsViewportTextureHeight = data.view.height;
+        gdsViewportTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                               gdsViewportTextureWidth, gdsViewportTextureHeight);
+        if (gdsViewportTexture) {
+            // One texture pixel per screen pixel: never filtered.
+            SDL_SetTextureBlendMode(gdsViewportTexture, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(gdsViewportTexture, SDL_SCALEMODE_NEAREST);
+        }
+    }
+    if (!gdsViewportTexture) return;
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (!SDL_LockTexture(gdsViewportTexture, nullptr, &pixels, &pitch)) return;
+    const size_t rowBytes = (size_t)data.view.width * 4u;
+    if ((size_t)pitch == rowBytes) {
+        std::memcpy(pixels, data.rgba.data(), data.rgba.size() * sizeof(uint32_t));
+    } else {
+        for (int y = 0; y < data.view.height; ++y) {
+            std::memcpy(static_cast<uint8_t*>(pixels) + (size_t)y * (size_t)pitch,
+                        data.rgba.data() + (size_t)y * (size_t)data.view.width, rowBytes);
+        }
+    }
+    SDL_UnlockTexture(gdsViewportTexture);
+}
+
+void ResourceCache::updateGdsViewport(const GdsJob& job) {
+    if (!renderer || !gdsLoaded || gdsScene.empty()) return;
+    if (job.view.width <= 0 || job.view.height <= 0) return;
+    std::lock_guard<std::mutex> lock(gdsWorkerMutex);
+    if (gdsReadyFrame >= 0) {
+        const int ready = gdsReadyFrame;
+        gdsReadyFrame = -1;
+        uploadGdsFrame((size_t)ready);
+        if (gdsShownFrame >= 0) gdsFrameStates[(size_t)gdsShownFrame] = GdsFrameState::Free;
+        gdsShownFrame = ready;
+        gdsFrameStates[(size_t)ready] = GdsFrameState::Shown;
+    }
+    if (gdsRequestedValid && sameGdsJob(job, gdsRequestedJob)) return;
+    if (gdsJobQueued) {
+        // Nothing has touched the waiting frame yet: just swap its job.
+        gdsQueuedJob = job;
+        gdsRequestedJob = job;
+        gdsRequestedValid = true;
+        return;
+    }
+    int free = -1;
+    for (int i = 0; i < (int)gdsFrames.size(); ++i) {
+        if (gdsFrameStates[(size_t)i] == GdsFrameState::Free) {
+            free = i;
+            break;
+        }
+    }
+    if (free < 0) {
+        gdsRequestedValid = false; // every frame is busy: ask again next frame
+        return;
+    }
+    if (gdsShownFrame < 0 && !gdsWorker.joinable()) {
+        // First frame of a project: render it now so the canvas never blanks.
+        gdsScene.render(job.view, job.order, job.styles.data(), gdsFrames[(size_t)free].rgba);
+        gdsFrames[(size_t)free].view = job.view;
+        uploadGdsFrame((size_t)free);
+        gdsShownFrame = free;
+        gdsFrameStates[(size_t)free] = GdsFrameState::Shown;
+        gdsRequestedJob = job;
+        gdsRequestedValid = true;
+        return;
+    }
+    gdsQueuedJob = job;
+    gdsQueuedFrame = free;
+    gdsJobQueued = true;
+    gdsFrameStates[(size_t)free] = GdsFrameState::Rendering;
+    gdsRequestedJob = job;
+    gdsRequestedValid = true;
+    if (!gdsWorker.joinable()) gdsWorker = std::thread([this] { gdsWorkerLoop(); });
+    gdsWorkerCv.notify_all();
+}
+
+bool ResourceCache::gdsViewportPlacement(const pixel::View& now, int x0, int y0, ImVec2& pmin,
+                                         ImVec2& pmax) const {
+    if (!gdsViewportTexture || gdsShownFrame < 0) return false;
+    const pixel::View& shown = gdsFrames[(size_t)gdsShownFrame].view;
+    const double offsetX = (shown.leftNm - now.leftNm) / now.nmPerPixel;
+    const double offsetY = (now.topNm - shown.topNm) / now.nmPerPixel;
+    const double scaleX = shown.nmPerPixel / now.nmPerPixel;
+    const double scaleY = shown.nmPerPixel / now.nmPerPixel;
+    pmin = ImVec2((float)((double)x0 + offsetX), (float)((double)y0 + offsetY));
+    pmax = ImVec2((float)((double)x0 + offsetX + (double)shown.width * scaleX),
+                  (float)((double)y0 + offsetY + (double)shown.height * scaleY));
+    return true;
 }
 
 SDL_Texture* ResourceCache::layerTexture(int layout, int layerIndex) {
-    if (gdsLoaded) {
-        if (layerIndex < 0 || layerIndex > 6) return nullptr;
-        return gdsLayers[(size_t)layerIndex];
-    }
     loadScene(layout);
-    if (layout < 0 || layout > 2 || layerIndex < 0 || layerIndex > 6) return nullptr;
+    if (layout < 0 || layout > 2 || layerIndex < 0 || layerIndex >= (int)kLayers.size()) return nullptr;
     return scenes[layout].layers[layerIndex];
 }
 

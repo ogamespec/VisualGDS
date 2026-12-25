@@ -151,6 +151,10 @@ struct ViaInfo {
     std::vector<uint16_t> channelLabels;
     int channelPixels = 0;
     int pixels = 0;
+    int vddRailPixels = 0;
+    int gndRailPixels = 0;
+    int vddViaPixels = 0;
+    int gndViaPixels = 0;
 };
 
 struct DeviceTemp {
@@ -165,6 +169,7 @@ struct DeviceTemp {
     bool gateTied = false;
     bool sourceDrainTied = false;
     bool depletionCandidate = false;
+    PowerRole sourcePower = PowerRole::None;
     ComponentInfo info;
 };
 
@@ -242,12 +247,31 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     }
 
     const LayerMap& layers = options.layers;
+    const bool powerAware = options.powerAware;
     std::array<int, 5> relevant = {layers.diffusion, layers.pockets, layers.poly, layers.metal, layers.via};
     std::unordered_map<int, std::vector<const gdsio::Polygon*>> byLayer;
+    std::vector<const gdsio::Polygon*> vddRailPolygons;
+    std::vector<const gdsio::Polygon*> gndRailPolygons;
+    std::vector<const gdsio::Polygon*> vddViaPolygons;
+    std::vector<const gdsio::Polygon*> gndViaPolygons;
     std::set<int> allLayers;
     std::array<int, 5> layerPolygonCounts{};
     for (const gdsio::Polygon& polygon : library.polygons) {
         allLayers.insert(polygon.layer);
+        if (powerAware) {
+            // Power rails share the metal layer number and differ by datatype;
+            // color-coded power vias carry the same datatypes on the via layer.
+            if (polygon.layer == layers.metal && polygon.datatype == layers.vddDatatype) {
+                vddRailPolygons.push_back(&polygon);
+            } else if (polygon.layer == layers.metal && polygon.datatype == layers.gndDatatype) {
+                gndRailPolygons.push_back(&polygon);
+            }
+            if (polygon.layer == layers.via && polygon.datatype == layers.vddDatatype) {
+                vddViaPolygons.push_back(&polygon);
+            } else if (polygon.layer == layers.via && polygon.datatype == layers.gndDatatype) {
+                gndViaPolygons.push_back(&polygon);
+            }
+        }
         for (int i = 0; i < 5; ++i) {
             if (polygon.layer == relevant[(size_t)i]) {
                 byLayer[polygon.layer].push_back(&polygon);
@@ -298,9 +322,16 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     addAssumption(extraction,
                   "Тип обогащённый/обеднённый по геометрии не определяется: устройства с затвором, "
                   "соединённым с истоком/стоком, помечены флагом depletionCandidate.");
-    addAssumption(extraction,
-                  "VDD/VSS и внешние порты по геометрии не назначаются; имена цепей — N1, N2, ... по "
-                  "убыванию числа подключений.");
+    if (powerAware) {
+        addAssumption(extraction,
+                      "Семантика питания: datatype 1 = VDD, datatype 2 = GND на слоях metal и via "
+                      "(красные виасы = VDD, зелёные = GND). Диффузия под шиной/виасом питания "
+                      "становится истоком (Source) транзистора.");
+    } else {
+        addAssumption(extraction,
+                      "VDD/VSS и внешние порты по геометрии не назначаются; имена цепей — N1, N2, ... "
+                      "по убыванию числа подключений.");
+    }
     addAssumption(extraction,
                   "Каналы, полностью перекрытые buried-контактом, считаются контактом poly-diffusion, "
                   "а не транзисторами.");
@@ -396,6 +427,27 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         if (!rasterizeLayer(*pocketPolygons, dbuToNm, grid, pocketMask, error)) return false;
     }
 
+    // Thin power masks on top of the shared conductor masks: rails mark which
+    // metal pixels belong to VDD/GND, colored via masks mark power vias drawn
+    // without explicit rails.
+    std::vector<uint8_t> vddRailMask(pixelCount, 0);
+    std::vector<uint8_t> gndRailMask(pixelCount, 0);
+    std::vector<uint8_t> vddViaMask(pixelCount, 0);
+    std::vector<uint8_t> gndViaMask(pixelCount, 0);
+    const bool hasPowerMasks = powerAware &&
+        (!vddRailPolygons.empty() || !gndRailPolygons.empty() ||
+         !vddViaPolygons.empty() || !gndViaPolygons.empty());
+    if (powerAware) {
+        if (!vddRailPolygons.empty() &&
+            !rasterizeLayer(vddRailPolygons, dbuToNm, grid, vddRailMask, error)) return false;
+        if (!gndRailPolygons.empty() &&
+            !rasterizeLayer(gndRailPolygons, dbuToNm, grid, gndRailMask, error)) return false;
+        if (!vddViaPolygons.empty() &&
+            !rasterizeLayer(vddViaPolygons, dbuToNm, grid, vddViaMask, error)) return false;
+        if (!gndViaPolygons.empty() &&
+            !rasterizeLayer(gndViaPolygons, dbuToNm, grid, gndViaMask, error)) return false;
+    }
+
     extraction.counts.activeComponents = activeLabels.count();
     extraction.counts.polyComponents = polyLabels.count();
     extraction.counts.metalComponents = metalLabels.count();
@@ -442,17 +494,28 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         }
     }
 
+    const int metalComponentCount = metalLabels.count();
+    std::vector<uint8_t> metalVddRole((size_t)metalComponentCount + 1u, 0);
+    std::vector<uint8_t> metalGndRole((size_t)metalComponentCount + 1u, 0);
     std::vector<ViaInfo> viaInfo((size_t)viaLabels.count() + 1u);
     for (size_t i = 0; i < pixelCount; ++i) {
+        const uint16_t m = metalLabels.labels[i];
+        if (m != 0) {
+            if (vddRailMask[i]) metalVddRole[(size_t)m] = 1;
+            if (gndRailMask[i]) metalGndRole[(size_t)m] = 1;
+        }
         const uint16_t v = viaLabels.labels[i];
         if (v == 0) continue;
         ViaInfo& info = viaInfo[v];
         ++info.pixels;
+        if (vddRailMask[i]) ++info.vddRailPixels;
+        if (gndRailMask[i]) ++info.gndRailPixels;
+        if (vddViaMask[i]) ++info.vddViaPixels;
+        if (gndViaMask[i]) ++info.gndViaPixels;
         const uint16_t a = activeLabels.labels[i];
         if (a != 0) info.activeLabels.push_back(a);
         const uint16_t p = polyLabels.labels[i];
         if (p != 0) info.polyLabels.push_back(p);
-        const uint16_t m = metalLabels.labels[i];
         if (m != 0) info.metalLabels.push_back(m);
         const uint16_t c = channelLabels.labels[i];
         if (c != 0) {
@@ -469,12 +532,40 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     auto polyNode = [&](uint16_t label) { return activeCount + (int)label - 1; };
     auto metalNode = [&](uint16_t label) { return activeCount + polyCount + (int)label - 1; };
     UnionFind unionFind(nodeCount);
+    // Power seeds: per-node flags that later propagate to union-find roots.
+    std::vector<uint8_t> nodeVddSeed((size_t)nodeCount, 0);
+    std::vector<uint8_t> nodeGndSeed((size_t)nodeCount, 0);
+    // Color-via membership (datatype on the via layer) — roots seeded this way
+    // merge into one virtual rail when the set draws no explicit vdd/gnd.
+    std::vector<uint8_t> nodeColorVddSeed((size_t)nodeCount, 0);
+    std::vector<uint8_t> nodeColorGndSeed((size_t)nodeCount, 0);
+    auto seedNode = [&](int node, bool vdd, bool gnd, bool colorVdd = false, bool colorGnd = false) {
+        if (vdd) nodeVddSeed[(size_t)node] = 1;
+        if (gnd) nodeGndSeed[(size_t)node] = 1;
+        if (colorVdd) nodeColorVddSeed[(size_t)node] = 1;
+        if (colorGnd) nodeColorGndSeed[(size_t)node] = 1;
+    };
+    auto seedNodeColor = [&](int node, bool vdd, bool gnd) {
+        if (vdd) nodeColorVddSeed[(size_t)node] = 1;
+        if (gnd) nodeColorGndSeed[(size_t)node] = 1;
+    };
+    std::vector<uint8_t> channelBuriedVdd((size_t)channelCount + 1u, 0);
+    std::vector<uint8_t> channelBuriedGnd((size_t)channelCount + 1u, 0);
+    std::vector<uint8_t> channelBuriedVddColor((size_t)channelCount + 1u, 0);
+    std::vector<uint8_t> channelBuriedGndColor((size_t)channelCount + 1u, 0);
+    // Metal components carrying rail pixels seed their node directly: an
+    // explicit vdd/gnd rail is a supply net by definition.
+    for (int m = 1; m <= metalComponentCount; ++m) {
+        if (metalVddRole[(size_t)m]) nodeVddSeed[(size_t)metalNode((uint16_t)m)] = 1;
+        if (metalGndRole[(size_t)m]) nodeGndSeed[(size_t)metalNode((uint16_t)m)] = 1;
+    }
     std::vector<uint8_t> buriedChannel((size_t)channelCount + 1u, 0);
     std::vector<uint16_t> buriedChannelList;
     std::vector<uint16_t> tapActiveLabels;
     int buriedViaCount = 0;
     int metalContactCount = 0;
     int tapDiffusionCount = 0;
+    int powerTapCount = 0;
     int polyDiffContactCount = 0;
 
     for (int v = 1; v <= viaLabels.count(); ++v) {
@@ -496,6 +587,14 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                           v, gds.x0, gds.x1, gds.y0, gds.y1);
             return std::string(buffer);
         };
+        // Power role of the via: its own color datatype (red = VDD, green =
+        // GND) or a rail pixel under it (explicit vdd/gnd metal layers).
+        const bool railVdd = powerAware && info.vddRailPixels > 0;
+        const bool railGnd = powerAware && info.gndRailPixels > 0;
+        const bool colorVdd = powerAware && info.vddViaPixels > 0;
+        const bool colorGnd = powerAware && info.gndViaPixels > 0;
+        const bool seedVdd = railVdd || colorVdd;
+        const bool seedGnd = railGnd || colorGnd;
         if (buried) {
             ++buriedViaCount;
             for (uint16_t c : info.channelLabels) {
@@ -503,6 +602,10 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                     buriedChannel[c] = 1;
                     buriedChannelList.push_back(c);
                 }
+                if (seedVdd) channelBuriedVdd[c] = 1;
+                if (seedGnd) channelBuriedGnd[c] = 1;
+                if (colorVdd) channelBuriedVddColor[c] = 1;
+                if (colorGnd) channelBuriedGndColor[c] = 1;
             }
             // Buried contacts connect poly with the diffusion on both sides of
             // the contact. Metal drawn above the contact is ignored.
@@ -530,6 +633,12 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                 for (uint16_t a : info.activeLabels) unionFind.unite(anchor, activeNode(a));
                 for (uint16_t p : info.polyLabels) unionFind.unite(anchor, polyNode(p));
                 for (uint16_t m : info.metalLabels) unionFind.unite(anchor, metalNode(m));
+                if (seedVdd || seedGnd) {
+                    seedNode(anchor, seedVdd, seedGnd, colorVdd, colorGnd);
+                    for (uint16_t a : info.activeLabels) seedNode(activeNode(a), seedVdd, seedGnd, colorVdd, colorGnd);
+                    for (uint16_t p : info.polyLabels) seedNode(polyNode(p), seedVdd, seedGnd, colorVdd, colorGnd);
+                    for (uint16_t m : info.metalLabels) seedNode(metalNode(m), seedVdd, seedGnd, colorVdd, colorGnd);
+                }
             }
         } else if (hasActive && hasPoly && !hasMetal) {
             ++polyDiffContactCount;
@@ -540,19 +649,38 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
             const int anchor = activeNode(info.activeLabels.front());
             for (uint16_t a : info.activeLabels) unionFind.unite(anchor, activeNode(a));
             for (uint16_t p : info.polyLabels) unionFind.unite(anchor, polyNode(p));
+            if (seedVdd || seedGnd) {
+                seedNode(anchor, seedVdd, seedGnd, colorVdd, colorGnd);
+                for (uint16_t a : info.activeLabels) seedNode(activeNode(a), seedVdd, seedGnd, colorVdd, colorGnd);
+                for (uint16_t p : info.polyLabels) seedNode(polyNode(p), seedVdd, seedGnd, colorVdd, colorGnd);
+            }
         } else if (hasActive && !hasMetal && !hasPoly) {
             ++tapDiffusionCount;
-            for (uint16_t a : info.activeLabels) tapActiveLabels.push_back(a);
+            if (seedVdd || seedGnd) {
+                // A power via landing directly on diffusion ties that region
+                // (and the transistor source it becomes) to its rail.
+                ++powerTapCount;
+                for (uint16_t a : info.activeLabels) {
+                    tapActiveLabels.push_back(a);
+                    seedNode(activeNode(a), seedVdd, seedGnd, colorVdd, colorGnd);
+                }
+            } else {
+                for (uint16_t a : info.activeLabels) tapActiveLabels.push_back(a);
+            }
         } else if (hasPoly && !hasMetal && !hasActive) {
             addIssue(Issue::Severity::Error, "via_poly_only",
                      "Via касается только poly; metal или diffusion отсутствуют.",
                      "Проверьте маску vias и перекрытие metal/poly.", layers.via, -1,
                      issueLocation(), true, rasterToGds(viaStats, grid), rasterBBox(viaStats), 0, v);
         } else if (hasMetal && !hasActive && !hasPoly) {
-            addIssue(Issue::Severity::Error, "via_metal_only",
-                     "Via касается только metal; нижний слой отсутствует.",
-                     "Проверьте маску vias и перекрытие diffusion/poly.", layers.via, -1,
-                     issueLocation(), true, rasterToGds(viaStats, grid), rasterBBox(viaStats), 0, v);
+            if (seedVdd || seedGnd) {
+                for (uint16_t m : info.metalLabels) seedNode(metalNode(m), seedVdd, seedGnd, colorVdd, colorGnd);
+            } else {
+                addIssue(Issue::Severity::Error, "via_metal_only",
+                         "Via касается только metal; нижний слой отсутствует.",
+                         "Проверьте маску vias и перекрытие diffusion/poly.", layers.via, -1,
+                         issueLocation(), true, rasterToGds(viaStats, grid), rasterBBox(viaStats), 0, v);
+            }
         } else {
             addIssue(Issue::Severity::Warning, "via_ambiguous",
                      "Контакт via не удалось однозначно классифицировать.",
@@ -565,12 +693,63 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         const uint16_t p = channelPoly[c];
         if (p == 0) continue;
         const int polyComponent = polyNode(p);
-        for (uint16_t a : channelActive[c]) unionFind.unite(polyComponent, activeNode(a));
+        const bool seedVdd = powerAware && channelBuriedVdd[c];
+        const bool seedGnd = powerAware && channelBuriedGnd[c];
+        const bool colorVdd = powerAware && channelBuriedVddColor[c];
+        const bool colorGnd = powerAware && channelBuriedGndColor[c];
+        if (seedVdd || seedGnd) seedNode(polyComponent, seedVdd, seedGnd, colorVdd, colorGnd);
+        for (uint16_t a : channelActive[c]) {
+            unionFind.unite(polyComponent, activeNode(a));
+            if (seedVdd || seedGnd) seedNode(activeNode(a), seedVdd, seedGnd, colorVdd, colorGnd);
+        }
+    }
+
+    // Undrawn rails ("too lazy to draw vdd/gnd"): when the set carries no
+    // explicit vdd/gnd metal, every island seeded by the same via color sits
+    // on one virtual rail — merge those roots. With explicit rails drawn,
+    // geometry alone defines connectivity.
+    const bool explicitRails = !vddRailPolygons.empty() || !gndRailPolygons.empty();
+    if (powerAware && !explicitRails) {
+        std::vector<uint8_t> colorRootVdd((size_t)nodeCount, 0);
+        std::vector<uint8_t> colorRootGnd((size_t)nodeCount, 0);
+        for (int i = 0; i < nodeCount; ++i) {
+            if (nodeColorVddSeed[(size_t)i]) colorRootVdd[(size_t)unionFind.find(i)] = 1;
+            if (nodeColorGndSeed[(size_t)i]) colorRootGnd[(size_t)unionFind.find(i)] = 1;
+        }
+        int vddAnchor = -1;
+        int gndAnchor = -1;
+        for (int i = 0; i < nodeCount; ++i) {
+            const int root = unionFind.find(i);
+            if (colorRootVdd[(size_t)root]) {
+                if (vddAnchor < 0) vddAnchor = root;
+                else unionFind.unite(vddAnchor, root);
+            }
+            if (colorRootGnd[(size_t)root]) {
+                if (gndAnchor < 0) gndAnchor = root;
+                else unionFind.unite(gndAnchor, root);
+            }
+        }
     }
     // Connect active components that are touched by substrate/well taps so
-    // their nets can carry a tap count; taps are not connected to a guessed
-    // supply node.
+    // their nets can carry a tap count; neutral taps stay unconnected — only
+    // power vias seed a supply node.
     sortUnique(tapActiveLabels);
+
+    // Propagate power seeds to union-find roots so merged conductors inherit
+    // the rail/power-via role.
+    std::vector<uint8_t> rootVdd((size_t)nodeCount, 0);
+    std::vector<uint8_t> rootGnd((size_t)nodeCount, 0);
+    if (powerAware) {
+        for (int i = 0; i < nodeCount; ++i) {
+            if (nodeVddSeed[(size_t)i]) rootVdd[(size_t)unionFind.find(i)] = 1;
+            if (nodeGndSeed[(size_t)i]) rootGnd[(size_t)unionFind.find(i)] = 1;
+        }
+    }
+    auto rootPowerRole = [&](int root) {
+        if (rootVdd[(size_t)root]) return PowerRole::Vdd;
+        if (rootGnd[(size_t)root]) return PowerRole::Gnd;
+        return PowerRole::None;
+    };
 
     const bool pocketsPresent = hasPockets;
     std::vector<DeviceTemp> tempDevices;
@@ -610,6 +789,20 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         device.gateNode = polyNode(device.gateComponent);
         device.sourceNode = activeNode(device.sourceComponent);
         device.drainNode = activeNode(device.drainComponent);
+        if (powerAware) {
+            // Orient the device so that its source is the power-connected
+            // side: a via/rail tying diffusion to VDD or GND marks the Source.
+            const PowerRole sourceRole = rootPowerRole(unionFind.find(device.sourceNode));
+            const PowerRole drainRole = rootPowerRole(unionFind.find(device.drainNode));
+            bool swapSides = false;
+            if (sourceRole == PowerRole::None && drainRole != PowerRole::None) swapSides = true;
+            else if (sourceRole == PowerRole::Gnd && drainRole == PowerRole::Vdd) swapSides = true;
+            if (swapSides) {
+                std::swap(device.sourceComponent, device.drainComponent);
+                std::swap(device.sourceNode, device.drainNode);
+            }
+            device.sourcePower = rootPowerRole(unionFind.find(device.sourceNode));
+        }
         const bool insideWell = pocketsPresent && channelInPocket[(size_t)c];
         device.pmos = pocketsPresent
             ? (options.wellMode == WellMode::PmosInside ? insideWell : !insideWell)
@@ -656,15 +849,34 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     std::vector<int> rootToNet((size_t)nodeCount, 0);
     extraction.nets.reserve(roots.size());
     int nextNetId = 1;
+    int vddNamed = 0;
+    int gndNamed = 0;
     for (int root : roots) {
         rootToNet[(size_t)root] = nextNetId;
         Net net;
         net.id = nextNetId;
-        net.name = "N" + std::to_string(nextNetId);
+        const PowerRole role = powerAware ? rootPowerRole(root) : PowerRole::None;
+        net.power = role;
+        if (role == PowerRole::Vdd) {
+            ++vddNamed;
+            net.name = vddNamed == 1 ? "VDD" : "VDD" + std::to_string(vddNamed);
+        } else if (role == PowerRole::Gnd) {
+            ++gndNamed;
+            net.name = gndNamed == 1 ? "GND" : "GND" + std::to_string(gndNamed);
+        } else {
+            net.name = "N" + std::to_string(nextNetId);
+        }
         net.terminalCount = terminalCounts[(size_t)root];
         net.gateCount = gateCounts[(size_t)root];
         net.tapCount = tapCounts[(size_t)root];
         net.isolated = net.terminalCount == 0 && net.gateCount == 0 && net.tapCount == 0;
+        if (powerAware && rootVdd[(size_t)root] && rootGnd[(size_t)root]) {
+            addIssueNoLocation(Issue::Severity::Error, "vdd_gnd_short",
+                               "Цепь " + net.name + " одновременно соединена с шинами VDD и GND "
+                               "(рельсы datatype 1/2 или цветные vias обоих цветов).",
+                               "Проверьте металл и vias: перекрытие шин питания замыкает питание.",
+                               layers.metal, layers.via);
+        }
         extraction.nets.push_back(std::move(net));
         ++nextNetId;
     }
@@ -694,6 +906,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         device.sourceDrainTied = temp.sourceDrainTied;
         device.depletionCandidate = temp.depletionCandidate;
         device.channelPixels = temp.info.area;
+        device.sourcePower = temp.sourcePower;
+        if (temp.sourcePower != PowerRole::None) ++extraction.counts.powerSources;
         device.bboxUm = rasterToGds(temp.info, grid);
         if (temp.gateTied) ++gateTieCount;
         if (temp.sourceDrainTied) {
@@ -731,8 +945,10 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     if (tapDiffusionCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "diffusion_taps",
                            "Контактов только к diffusion: " + std::to_string(tapDiffusionCount) +
-                               ". Они считаются substrate/well-ties и не подключаются к вычисленной цепи "
-                               "питания.",
+                               (powerTapCount > 0
+                                    ? " (из них питание по цвету/рельсу: " + std::to_string(powerTapCount) +
+                                          "). Нейтральные считаются substrate/well-ties и цепи не меняют."
+                                    : ". Они считаются substrate/well-ties и не подключаются к цепи."),
                            "Проверьте, не отсутствуют ли metal/poly на этих контактах.");
     }
     if (polyDiffContactCount > 0) {
@@ -753,10 +969,23 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
                            "Кандидатов в depletion-транзисторы: " + std::to_string(depletionCandidateCount) + ".",
                            "Тип транзистора по геометрии не определяется; проверьте слой имплантации.");
     }
-    addIssueNoLocation(Issue::Severity::Info, "supplies_and_ports",
-                       "VDD/VSS и внешние порты не определены по геометрии. В SPICE для bulk используются "
-                       "глобальные шины VDD/VSS; все сигнальные цепи имеют имена N1, N2, ...",
-                       "Для симуляции назначьте VDD/VSS и порты вручную или добавьте текстовые метки в GDS.");
+    int powerNetCount = 0;
+    for (const Net& net : extraction.nets) if (net.power != PowerRole::None) ++powerNetCount;
+    if (powerNetCount > 0) {
+        addIssueNoLocation(Issue::Severity::Info, "power_nets",
+                           "Цепей питания: " + std::to_string(powerNetCount) +
+                               " (VDD: " + std::to_string(vddNamed) + ", GND: " + std::to_string(gndNamed) +
+                               "); транзисторов с истоком на шине: " +
+                               std::to_string(extraction.counts.powerSources) +
+                               ". Источник ориентирован на сторону питания.",
+                           "Имена назначены по datatype 1/2 (рельсы metal) и цвету виасов "
+                           "(красный = VDD, зелёный = GND).");
+    } else {
+        addIssueNoLocation(Issue::Severity::Info, "supplies_and_ports",
+                           "VDD/VSS и внешние порты не определены по геометрии. В SPICE для bulk "
+                           "используются глобальные шины VDD/VSS; все сигнальные цепи имеют имена N1, N2, ...",
+                           "Для симуляции назначьте VDD/VSS и порты вручную или добавьте текстовые метки в GDS.");
+    }
 
     int isolatedNetCount = 0;
     for (const Net& net : extraction.nets) if (net.isolated) ++isolatedNetCount;
@@ -908,7 +1137,8 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
     out << "    \"nets\": " << extraction.counts.nets << ",\n";
     out << "    \"errors\": " << extraction.counts.errors << ",\n";
     out << "    \"warnings\": " << extraction.counts.warnings << ",\n";
-    out << "    \"infos\": " << extraction.counts.infos << "\n";
+    out << "    \"infos\": " << extraction.counts.infos << ",\n";
+    out << "    \"power_sources\": " << extraction.counts.powerSources << "\n";
     out << "  },\n";
     out << "  \"bulk_nodes\": [\"VSS\", \"VDD\"],\n";
     out << "  \"ports\": [],\n";
@@ -935,7 +1165,11 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
             << "\", \"terminal_count\": " << net.terminalCount
             << ", \"gate_count\": " << net.gateCount
             << ", \"tap_count\": " << net.tapCount
-            << ", \"isolated\": " << (net.isolated ? "true" : "false") << "}";
+            << ", \"isolated\": " << (net.isolated ? "true" : "false");
+        if (net.power != PowerRole::None) {
+            out << ", \"power\": \"" << (net.power == PowerRole::Vdd ? "vdd" : "gnd") << "\"";
+        }
+        out << "}";
         out << (i + 1 == extraction.nets.size() ? "\n" : ",\n");
     }
     out << "  ],\n";
@@ -946,8 +1180,11 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
             << "\", \"gate\": " << device.gate
             << ", \"source\": " << device.source
             << ", \"drain\": " << device.drain
-            << ", \"bulk\": \"" << escapeJson(device.bulk) << "\""
-            << ", \"gate_tied\": " << (device.gateTied ? "true" : "false")
+            << ", \"bulk\": \"" << escapeJson(device.bulk) << "\"";
+        if (device.sourcePower != PowerRole::None) {
+            out << ", \"source_power\": \"" << (device.sourcePower == PowerRole::Vdd ? "vdd" : "gnd") << "\"";
+        }
+        out << ", \"gate_tied\": " << (device.gateTied ? "true" : "false")
             << ", \"source_drain_tied\": " << (device.sourceDrainTied ? "true" : "false")
             << ", \"depletion_candidate\": " << (device.depletionCandidate ? "true" : "false")
             << ", \"channel_pixels\": " << device.channelPixels
@@ -996,12 +1233,16 @@ bool writeSpice(const Extraction& extraction, const std::filesystem::path& path,
     out << "*       verify whether each is a depletion load or a diode-connected device.\n";
     out << "* The extraction issue list is stored next to this file.\n";
     out << ".GLOBAL VDD VSS\n";
+    auto netNameById = [&](int id) {
+        if (id > 0 && id <= (int)extraction.nets.size()) return extraction.nets[(size_t)id - 1].name;
+        return std::string("N" + std::to_string(id));
+    };
     for (const Device& device : extraction.devices) {
         const std::string model = device.depletionCandidate
             ? "NMOS_DEP"
             : (device.type == "pmos" ? "PMOS" : "NMOS");
-        out << "M" << device.id << " N" << device.drain << " N" << device.gate << " N"
-            << device.source << " " << device.bulk << " " << model << "\n";
+        out << "M" << device.id << " " << netNameById(device.drain) << " " << netNameById(device.gate)
+            << " " << netNameById(device.source) << " " << device.bulk << " " << model << "\n";
     }
     if (!out) {
         error = "ошибка записи " + path.string();

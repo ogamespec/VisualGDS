@@ -59,6 +59,7 @@ struct Raster {
     long long foregroundPixels = 0;
     std::vector<uint8_t> groupMap;
     std::vector<long long> groupPixels;
+    std::vector<std::array<int, 3>> groupColors; // per-group mean RGB
 };
 
 bool loadRaster(const std::filesystem::path& path, bool splitColors, const ConvertOptions& options,
@@ -223,6 +224,7 @@ bool loadRaster(const std::filesystem::path& path, bool splitColors, const Conve
 
     out.groups = std::max(1, (int)centers.size());
     out.groupPixels.assign((size_t)out.groups, 0);
+    out.groupColors = centers;
     out.groupMap.assign(pixelCount, 255);
     if (!splitColors) foreground = 0;
     for (int y = 0; y < out.height; ++y) {
@@ -255,6 +257,21 @@ struct RawPoint {
 Path64 simplifyAndScale(const std::vector<RawPoint>& raw, double epsilon, int dbuPerPixel) {
     const int count = (int)raw.size();
     if (count < 3) return {};
+    Path64 path;
+    path.reserve((size_t)count);
+    if (epsilon <= 0.0) {
+        // Exact mode: a traced pixel boundary is a chain of unit steps, so a
+        // vertex is redundant only when the steps before and after it share a
+        // direction. Nothing else moves; the GDS outline is the pixel outline.
+        for (int i = 0; i < count; ++i) {
+            const RawPoint& prev = raw[(size_t)(i + count - 1) % (size_t)count];
+            const RawPoint& cur = raw[(size_t)i];
+            const RawPoint& next = raw[(size_t)(i + 1) % (size_t)count];
+            if (cur.x - prev.x == next.x - cur.x && cur.y - prev.y == next.y - cur.y) continue;
+            path.emplace_back((int64_t)cur.x * dbuPerPixel, (int64_t)cur.y * dbuPerPixel);
+        }
+        return path;
+    }
     std::vector<uint8_t> keep((size_t)count, 0);
     keep[0] = 1;
     keep[(size_t)count - 1] = 1;
@@ -283,7 +300,6 @@ Path64 simplifyAndScale(const std::vector<RawPoint>& raw, double epsilon, int db
             stack.emplace_back(index, last);
         }
     }
-    Path64 path;
     path.reserve((size_t)count);
     for (int i = 0; i < count; ++i) {
         if (!keep[(size_t)i]) continue;
@@ -296,7 +312,7 @@ Path64 simplifyAndScale(const std::vector<RawPoint>& raw, double epsilon, int db
 }
 
 bool traceGroup(const Raster& raster, int group, int dbuPerPixel, double epsilon, Paths64& paths,
-                std::string& error) {
+                std::string& error, const std::function<void(float)>* rowProgress = nullptr) {
     const int W = raster.width;
     const int H = raster.height;
     if (W <= 0 || H <= 0) return true;
@@ -318,6 +334,7 @@ bool traceGroup(const Raster& raster, int group, int dbuPerPixel, double epsilon
         outgoing[(size_t)y * (size_t)VW + (size_t)x] |= (uint8_t)(1u << direction);
     };
     for (int y = 0; y < H; ++y) {
+        if (rowProgress && (y & 31) == 0) (*rowProgress)((float)y / (float)H);
         for (int x = 0; x < W; ++x) {
             if (!isForeground(x, y)) continue;
             if (!isForeground(x, y - 1)) addEdge(x, y, 0);               // top edge, east
@@ -400,6 +417,100 @@ bool pathHasDiagonal(const Path64& path) {
     return false;
 }
 
+// The XY record of a BOUNDARY holds at most 8190 coordinate pairs including
+// the closing point.
+constexpr size_t kMaxBoundaryVertices = 8189;
+
+// A GDSII BOUNDARY holds at most 8190 vertices; long power rails traced from
+// masks easily exceed that. Split such a contour with axis-aligned cut lines:
+// every piece is the exact intersection of the shape with a part of its
+// bounding box, so the union of the pieces is the original shape.
+bool clipPathBox(const Path64& path, const Rect64& box, int64_t gridStep, Paths64& result) {
+    if (box.left >= box.right || box.top >= box.bottom) return false;
+    Path64 clip;
+    clip.reserve(4);
+    clip.emplace_back(box.left, box.top);
+    clip.emplace_back(box.right, box.top);
+    clip.emplace_back(box.right, box.bottom);
+    clip.emplace_back(box.left, box.bottom);
+    Paths64 subject{path}, window{clip};
+    Clipper64 clipper;
+    clipper.AddSubject(subject);
+    clipper.AddClip(window);
+    PolyTree64 tree;
+    if (!clipper.Execute(ClipType::Intersection, FillRule::EvenOdd, tree)) return false;
+    return keyholePolyTree(tree, result, gridStep);
+}
+
+bool splitPathLimited(const Path64& path, size_t maxVertices, int64_t gridStep, Paths64& out, int depth = 0) {
+    if (path.size() <= maxVertices) {
+        out.push_back(path);
+        return true;
+    }
+    if (depth >= 48 || path.size() < 8) return false;
+    const Rect64 box = GetBounds(path);
+    std::vector<int64_t> xs, ys;
+    xs.reserve(path.size());
+    ys.reserve(path.size());
+    for (const Point64& p : path) {
+        xs.push_back(p.x);
+        ys.push_back(p.y);
+    }
+    std::sort(xs.begin(), xs.end());
+    std::sort(ys.begin(), ys.end());
+    const int64_t medianX = xs[xs.size() / 2];
+    const int64_t medianY = ys[ys.size() / 2];
+    const int64_t middleX = box.left + (box.right - box.left) / 2;
+    const int64_t middleY = box.top + (box.bottom - box.top) / 2;
+    const bool wide = (box.right - box.left) >= (box.bottom - box.top);
+    struct Cut {
+        bool vertical;
+        int64_t at;
+    };
+    // The median cut halves the vertices, the middle cut halves the extent.
+    const Cut cuts[4] = {{wide, wide ? medianX : medianY},
+                         {wide, wide ? middleX : middleY},
+                         {!wide, wide ? medianY : medianX},
+                         {!wide, wide ? middleY : middleX}};
+    for (const Cut& cut : cuts) {
+        const int64_t lo = cut.vertical ? box.left : box.top;
+        const int64_t hi = cut.vertical ? box.right : box.bottom;
+        // Cut on the layout grid so no off-grid vertices appear.
+        const int64_t at = cut.at / gridStep * gridStep;
+        if (at <= lo || at >= hi) continue;
+        Paths64 low, high;
+        const bool ok = cut.vertical
+                            ? clipPathBox(path, Rect64(box.left, box.top, at, box.bottom), gridStep, low) &&
+                                  clipPathBox(path, Rect64(at, box.top, box.right, box.bottom), gridStep, high)
+                            : clipPathBox(path, Rect64(box.left, box.top, box.right, at), gridStep, low) &&
+                                  clipPathBox(path, Rect64(box.left, at, box.right, box.bottom), gridStep, high);
+        if (!ok) continue;
+        size_t largest = 0;
+        for (const Path64& piece : low) largest = std::max(largest, piece.size());
+        for (const Path64& piece : high) largest = std::max(largest, piece.size());
+        if (largest >= path.size()) continue; // the cut made no progress
+        Paths64 expanded;
+        bool all = true;
+        for (const Path64& piece : low) {
+            if (piece.size() < 3) continue;
+            if (!splitPathLimited(piece, maxVertices, gridStep, expanded, depth + 1)) {
+                all = false;
+                break;
+            }
+        }
+        for (const Path64& piece : high) {
+            if (!all) break;
+            if (piece.size() < 3) continue;
+            if (!splitPathLimited(piece, maxVertices, gridStep, expanded, depth + 1)) all = false;
+        }
+        if (all) {
+            out.insert(out.end(), expanded.begin(), expanded.end());
+            return true;
+        }
+    }
+    return false;
+}
+
 class GdsStream {
 public:
     bool open(const std::filesystem::path& path, std::string& error) {
@@ -415,7 +526,7 @@ public:
     }
 
     bool writeBoundary(const Path64& path, int layer, int datatype, bool flipY, int64_t flipHeight) {
-        if (!ok_ || path.size() < 3 || path.size() > 8190) return false;
+        if (!ok_ || path.size() < 3 || path.size() > kMaxBoundaryVertices) return false;
         writeRecordEmpty(0x08, 0x00);  // BOUNDARY
         const uint16_t layerValue = (uint16_t)std::clamp(layer, 0, 65535);
         const uint16_t dataType = (uint16_t)std::clamp(datatype, 0, 65535);
@@ -643,27 +754,46 @@ bool inspectPng(const std::filesystem::path& path, PngInfo& info) {
     return true;
 }
 
-bool guessMaskType(const std::string& fileName, std::string& type, int& level, bool& auxiliary) {
+// Stack order, bottom → top. `guessMaskType` iterates the table in reverse so
+// the specific m2/m3/via2 keywords win before the generic "metal"/"via" ones.
+const std::array<MaskTypeSpec, 12> kMaskTypes = {{
+    {"Диффузия",      1, 0, false, "diffusion"},
+    {"Карман (well)", 2, 0, false, "pocket well"},
+    {"Поликремний",   4, 0, false, "poly"},
+    {"Металл 1",      5, 0, false, "metal1 m1 metal"},
+    {"Питание (VDD)", 5, 1, false, "vdd power"},
+    {"Земля (GND)",   5, 2, false, "gnd ground vss"},
+    {"Виасы",         6, 0, false, "via"},
+    {"Металл 2",      7, 0, false, "metal2 m2"},
+    {"Виасы 2",       8, 0, false, "vias2 via2"},
+    {"Металл 3",      9, 0, false, "metal3 m3"},
+    {"Метки",        10, 0, true,  "label"},
+    {"Модули",       11, 0, true,  "module region latch"},
+}};
+
+const MaskTypeSpec* maskTypeByTitle(const std::string& title) {
+    for (const MaskTypeSpec& spec : kMaskTypes) {
+        if (title == spec.title) return &spec;
+    }
+    return nullptr;
+}
+
+const MaskTypeSpec* guessMaskType(const std::string& fileName) {
     const std::string name = lowercaseAscii(fileName);
-    auto set = [&](const char* newType, int newLevel, bool aux) {
-        type = newType;
-        level = newLevel;
-        auxiliary = aux;
-        return true;
-    };
-    if (name.find("diffusion") != std::string::npos) return set("Диффузия", 1, false);
-    if (name.find("pocket") != std::string::npos || name.find("well") != std::string::npos) {
-        return set("Карман (well)", 2, false);
+    for (int i = (int)kMaskTypes.size() - 1; i >= 0; --i) {
+        const MaskTypeSpec& spec = kMaskTypes[(size_t)i];
+        const std::string keywords = spec.keywords;
+        size_t begin = 0;
+        while (begin <= keywords.size()) {
+            const size_t end = keywords.find(' ', begin);
+            const std::string token =
+                keywords.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+            if (!token.empty() && name.find(token) != std::string::npos) return &spec;
+            if (end == std::string::npos) break;
+            begin = end + 1;
+        }
     }
-    if (name.find("poly") != std::string::npos) return set("Поликремний", 4, false);
-    if (name.find("metal") != std::string::npos) return set("Металл 1", 5, false);
-    if (name.find("via") != std::string::npos) return set("Виасы", 6, false);
-    if (name.find("label") != std::string::npos) return set("Метки", 10, true);
-    if (name.find("module") != std::string::npos || name.find("region") != std::string::npos ||
-        name.find("latch") != std::string::npos) {
-        return set("Модули", 11, true);
-    }
-    return false;
+    return nullptr;
 }
 
 bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, std::string& error) {
@@ -672,17 +802,18 @@ bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, s
     source.fileName = utf8Path(path.filename());
     source.fromPreset = false;
     source.layerKey = "custom";
-    std::string guessedType;
-    int guessedLevel = 1;
-    bool guessAuxiliary = false;
-    if (guessMaskType(source.fileName, guessedType, guessedLevel, guessAuxiliary)) {
-        source.type = guessedType;
-        source.level = guessedLevel;
-        source.auxiliary = guessAuxiliary;
+    const MaskTypeSpec* spec = guessMaskType(source.fileName);
+    if (spec) {
+        source.type = spec->title;
+        source.level = spec->level;
+        source.datatype = spec->datatype;
+        source.auxiliary = spec->auxiliary;
     } else {
-        source.type = "Диффузия";
-        source.level = 1;
-        source.auxiliary = false;
+        const MaskTypeSpec* fallback = maskTypeByTitle("Диффузия");
+        source.type = fallback->title;
+        source.level = fallback->level;
+        source.datatype = fallback->datatype;
+        source.auxiliary = fallback->auxiliary;
     }
     source.splitColors = !source.auxiliary;
     PngInfo info;
@@ -693,7 +824,7 @@ bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, s
     source.width = info.width;
     source.height = info.height;
     source.color = info.dominantColor;
-    source.isPattern = source.type == "Виасы";
+    source.isPattern = std::strncmp(source.type.c_str(), "Виас", 8) == 0;
     return true;
 }
 
@@ -716,14 +847,12 @@ bool scanMaskDirectory(const std::filesystem::path& directory, std::vector<Wizar
     }
     std::sort(files.begin(), files.end());
     for (const auto& file : files) {
-        std::string guessedType;
-        int level = 0;
-        bool auxiliary = false;
-        if (!guessMaskType(utf8Path(file.filename()), guessedType, level, auxiliary)) {
+        const MaskTypeSpec* spec = guessMaskType(utf8Path(file.filename()));
+        if (!spec) {
             skipped.push_back("неизвестный тип слоя: " + utf8Path(file.filename()));
             continue;
         }
-        if (auxiliary && !includeAuxiliary) {
+        if (spec->auxiliary && !includeAuxiliary) {
             skipped.push_back("вспомогательный слой пропущен: " + utf8Path(file.filename()));
             continue;
         }
@@ -741,7 +870,8 @@ bool scanMaskDirectory(const std::filesystem::path& directory, std::vector<Wizar
 bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                          const std::filesystem::path& outputPath,
                          ConvertStats& stats,
-                         const ConvertOptions& options) {
+                         const ConvertOptions& options,
+                         const std::function<void(float)>* progress) {
     stats = ConvertStats{};
     if (sources.empty()) {
         stats.error = "нет PNG-источников";
@@ -757,7 +887,12 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         stats.error = "слишком малый масштаб";
         return false;
     }
-    const double epsilon = std::max(0.05, options.simplifyPixels);
+    // 0 = exact: the GDS outlines follow the pixel boundaries of the masks.
+    const double epsilon = std::max(0.0, options.simplifyPixels);
+    const int totalSources = (int)sources.size();
+    auto report = [&](float sourceFraction) {
+        if (progress) (*progress)(std::clamp((sourceFraction) / (float)totalSources, 0.0f, 1.0f));
+    };
 
     GdsStream stream;
     std::string streamError;
@@ -771,6 +906,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
     int firstWidth = 0;
     int firstHeight = 0;
 
+    int sourceIndex = 0;
     for (const WizardSource& source : sources) {
         LayerStat layerStat;
         layerStat.fileName = source.fileName;
@@ -778,14 +914,17 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         layerStat.level = source.level;
         layerStat.datatype = source.datatype;
         layerStat.auxiliary = source.auxiliary;
+        report((float)sourceIndex);
 
         Raster raster;
         std::string loadError;
         if (!loadRaster(source.path, source.splitColors, options, raster, loadError)) {
             stats.warnings.push_back(source.fileName + ": " + loadError);
             stats.layerStats.push_back(layerStat);
+            ++sourceIndex;
             continue;
         }
+        report((float)sourceIndex + 0.25f);
         if (!haveDimensions) {
             firstWidth = raster.width;
             firstHeight = raster.height;
@@ -802,82 +941,114 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         if (raster.foregroundPixels == 0) {
             stats.warnings.push_back(source.fileName + ": нет непрозрачных пикселей");
             stats.layerStats.push_back(layerStat);
+            ++sourceIndex;
             continue;
         }
 
+        // Colored via patterns carry power semantics: the original Topo masks
+        // mark power vias red (VDD) and ground vias green (GND); every other
+        // color stays on the source datatype.
+        auto groupDatatype = [&](int group) {
+            if (!source.isPattern) return source.datatype;
+            const std::array<int, 3>& c = raster.groupColors[(size_t)group];
+            if (c[0] > c[1] + 45 && c[0] > c[2] + 45) return 1;  // red → VDD
+            if (c[1] > c[0] + 45 && c[1] > c[2] + 45) return 2;  // green → GND
+            return source.datatype;
+        };
+        auto reportGroup = [&](float groupFraction, float traceFraction) {
+            if (!progress) return;
+            const float span = 0.75f / (float)raster.groups;
+            (*progress)(std::clamp(((float)sourceIndex + 0.25f +
+                                    0.75f * groupFraction + span * traceFraction) /
+                                       (float)totalSources,
+                                   0.0f, 1.0f));
+        };
+
         for (int group = 0; group < raster.groups; ++group) {
             if (raster.groupPixels[(size_t)group] == 0) continue;
+            reportGroup((float)group / (float)raster.groups, 0.0f);
+            std::function<void(float)> traceProgress = [&](float traceFraction) {
+                reportGroup((float)group / (float)raster.groups, traceFraction * 0.5f);
+            };
             Paths64 finalPaths;
-            bool oversized = false;
-            double attemptEpsilon = epsilon;
-            for (int attempt = 0; attempt < 5; ++attempt) {
+            {
                 Paths64 traced;
                 std::string traceError;
-                if (!traceGroup(raster, group, dbuPerPixel, attemptEpsilon, traced, traceError)) {
+                if (!traceGroup(raster, group, dbuPerPixel, epsilon, traced, traceError,
+                                &traceProgress)) {
                     stats.warnings.push_back(source.fileName + ": " + traceError);
-                    traced.clear();
-                    break;
-                }
-                if (traced.empty()) {
-                    finalPaths.clear();
-                    break;
-                }
-                Clipper64 clipper;
-                clipper.AddSubject(traced);
-                PolyTree64 tree;
-                if (!clipper.Execute(ClipType::Union, FillRule::EvenOdd, tree)) {
-                    stats.warnings.push_back(source.fileName + ": ошибка объединения контуров");
-                    break;
-                }
-                Paths64 solution;
-                if (!keyholePolyTree(tree, solution)) {
-                    stats.warnings.push_back(source.fileName + ": не удалось построить отверстия");
-                    break;
-                }
-                oversized = false;
-                for (Path64& path : solution) {
-                    cleanPath(path);
-                    if (path.size() > 8190) oversized = true;
-                }
-                finalPaths = std::move(solution);
-                if (!oversized) break;
-                if (attempt == 4) break;
-                attemptEpsilon *= 1.7;
-            }
-            if (finalPaths.empty()) continue;
-            for (Path64& path : finalPaths) {
-                cleanPath(path);
-                if (path.size() < 3) continue;
-                if (path.size() > 8190) {
-                    ++stats.skipped;
-                    stats.warnings.push_back(source.fileName + ": контур длиннее лимита GDSII пропущен");
-                    continue;
-                }
-                const int64_t maxCoordinate = (int64_t)raster.height * dbuPerPixel;
-                bool coordinateValid = true;
-                for (const Point64& p : path) {
-                    if (p.x < 0 || p.y < 0 || p.x > 2147483647LL || p.y > maxCoordinate ||
-                        (!options.flipY && p.y > 2147483647LL)) {
-                        ++stats.skipped;
-                        stats.warnings.push_back(source.fileName + ": координата вне диапазона GDSII");
-                        coordinateValid = false;
-                        break;
+                } else if (!traced.empty()) {
+                    Clipper64 clipper;
+                    clipper.AddSubject(traced);
+                    PolyTree64 tree;
+                    if (!clipper.Execute(ClipType::Union, FillRule::EvenOdd, tree)) {
+                        stats.warnings.push_back(source.fileName + ": ошибка объединения контуров");
+                    } else if (!keyholePolyTree(tree, finalPaths, dbuPerPixel)) {
+                        stats.warnings.push_back(source.fileName + ": не удалось построить отверстия");
+                        finalPaths.clear();
+                    } else {
+                        for (Path64& path : finalPaths) cleanPath(path);
                     }
                 }
-                if (!coordinateValid) continue;
-                if (!stream.writeBoundary(path, source.level, source.datatype, options.flipY,
-                                          (int64_t)raster.height * dbuPerPixel)) {
-                    stats.warnings.push_back(source.fileName + ": ошибка записи GDS");
-                    continue;
-                }
-                ++stats.polygons;
-                ++layerStat.polygons;
-                layerStat.vertices += (long long)path.size();
-                if (pathHasDiagonal(path)) ++stats.angleCount;
-                usedLayers.insert(source.level);
             }
+            if (finalPaths.empty()) continue;
+            const int datatype = groupDatatype(group);
+            for (Path64& path : finalPaths) {
+                if (path.size() < 3) continue;
+                // GDSII limits one BOUNDARY to 8190 vertices; contours beyond
+                // it (long power rails) are cut into pieces with the same union.
+                Paths64 pieces;
+                if (path.size() > kMaxBoundaryVertices) {
+                    const size_t oversized = path.size();
+                    if (!splitPathLimited(path, kMaxBoundaryVertices, dbuPerPixel, pieces)) pieces.clear();
+                    if (pieces.empty()) {
+                        ++stats.skipped;
+                        stats.warnings.push_back(source.fileName +
+                                                 ": не удалось разделить контур длиннее лимита GDSII");
+                        continue;
+                    }
+                    stats.warnings.push_back(source.fileName + ": контур из " +
+                                             std::to_string(oversized) + " вершин разделён на " +
+                                             std::to_string(pieces.size()) + " границ GDSII");
+                } else {
+                    pieces.push_back(std::move(path));
+                }
+                for (const Path64& piece : pieces) {
+                    if (piece.size() < 3 || piece.size() > kMaxBoundaryVertices) {
+                        ++stats.skipped;
+                        stats.warnings.push_back(source.fileName + ": контур длиннее лимита GDSII пропущен");
+                        continue;
+                    }
+                    const int64_t maxCoordinate = (int64_t)raster.height * dbuPerPixel;
+                    bool coordinateValid = true;
+                    for (const Point64& p : piece) {
+                        if (p.x < 0 || p.y < 0 || p.x > 2147483647LL || p.y > maxCoordinate ||
+                            (!options.flipY && p.y > 2147483647LL)) {
+                            ++stats.skipped;
+                            stats.warnings.push_back(source.fileName + ": координата вне диапазона GDSII");
+                            coordinateValid = false;
+                            break;
+                        }
+                    }
+                    if (!coordinateValid) continue;
+                    if (!stream.writeBoundary(piece, source.level, datatype, options.flipY,
+                                              (int64_t)raster.height * dbuPerPixel)) {
+                        stats.warnings.push_back(source.fileName + ": ошибка записи GDS");
+                        continue;
+                    }
+                    ++stats.polygons;
+                    ++layerStat.polygons;
+                    layerStat.vertices += (long long)piece.size();
+                    if (pathHasDiagonal(piece)) ++stats.angleCount;
+                    if (source.isPattern && datatype == 1) ++stats.vddVias;
+                    if (source.isPattern && datatype == 2) ++stats.gndVias;
+                    usedLayers.insert(source.level);
+                }
+            }
+            reportGroup((float)(group + 1) / (float)raster.groups, 1.0f);
         }
         stats.layerStats.push_back(layerStat);
+        ++sourceIndex;
     }
 
     if (!stream.finish()) {
@@ -892,6 +1063,116 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         return false;
     }
     return stats.error.empty();
+}
+
+bool composePreviewRaster(const std::vector<WizardSource>& sources, int maxDimension,
+                          uint32_t backgroundRgb, std::vector<uint32_t>& pixelsRgba, int& width,
+                          int& height) {
+    pixelsRgba.clear();
+    width = 0;
+    height = 0;
+    if (sources.empty()) return false;
+
+    struct LayerImage {
+        SDL_Surface* surface; // RGBA32
+        int level;
+        int datatype;
+    };
+    std::vector<LayerImage> images;
+    for (const WizardSource& source : sources) {
+        SDL_Surface* raw = SDL_LoadPNG(utf8Path(source.path).c_str());
+        if (!raw) continue;
+        SDL_Surface* image = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(raw);
+        if (!image || image->w <= 0 || image->h <= 0) {
+            if (image) SDL_DestroySurface(image);
+            continue;
+        }
+        images.push_back({image, source.level, source.datatype});
+    }
+    if (images.empty()) return false;
+
+    std::stable_sort(images.begin(), images.end(), [](const LayerImage& a, const LayerImage& b) {
+        if (a.level != b.level) return a.level < b.level;
+        return a.datatype < b.datatype;
+    });
+
+    int sourceW = 0;
+    int sourceH = 0;
+    for (const LayerImage& image : images) {
+        sourceW = std::max(sourceW, image.surface->w);
+        sourceH = std::max(sourceH, image.surface->h);
+    }
+    double scale = 1.0;
+    const int largest = std::max(sourceW, sourceH);
+    if (largest > maxDimension) scale = (double)maxDimension / (double)largest;
+    width = std::clamp((int)std::lround((double)sourceW * scale), 1, maxDimension);
+    height = std::clamp((int)std::lround((double)sourceH * scale), 1, maxDimension);
+
+    pixelsRgba.assign((size_t)width * (size_t)height, 0xFF000000u | (backgroundRgb & 0x00FFFFFFu));
+
+    for (const LayerImage& image : images) {
+        SDL_Surface* surface = image.surface;
+        const SDL_PixelFormatDetails* format = SDL_GetPixelFormatDetails(surface->format);
+        if (!format || !SDL_LockSurface(surface)) {
+            SDL_DestroySurface(surface);
+            continue;
+        }
+        auto readPixel = [&](int x, int y, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+            const uint8_t* row =
+                static_cast<const uint8_t*>(surface->pixels) + (size_t)y * (size_t)surface->pitch;
+            uint32_t value = 0;
+            std::memcpy(&value, row + (size_t)x * 4u, 4u);
+            r = (uint8_t)((value >> format->Rshift) & 0xFFu);
+            g = (uint8_t)((value >> format->Gshift) & 0xFFu);
+            b = (uint8_t)((value >> format->Bshift) & 0xFFu);
+            a = (uint8_t)((value >> format->Ashift) & 0xFFu);
+        };
+        const int drawW = std::clamp((int)std::lround((double)surface->w * scale), 1, width);
+        const int drawH = std::clamp((int)std::lround((double)surface->h * scale), 1, height);
+        const int offsetX = (width - drawW) / 2;
+        const int offsetY = (height - drawH) / 2;
+        for (int y = 0; y < drawH; ++y) {
+            const int canvasY = offsetY + y;
+            const int sy = std::clamp((int)std::floor((double)y / scale), 0, surface->h - 1);
+            for (int x = 0; x < drawW; ++x) {
+                const int canvasX = offsetX + x;
+                const int sx = std::clamp((int)std::floor((double)x / scale), 0, surface->w - 1);
+                uint8_t r, g, b, a;
+                readPixel(sx, sy, r, g, b, a);
+                if (a == 0) continue;
+                uint32_t& dst = pixelsRgba[(size_t)canvasY * (size_t)width + (size_t)canvasX];
+                const int dr = (int)(dst & 0xFFu);
+                const int dg = (int)((dst >> 8) & 0xFFu);
+                const int db = (int)((dst >> 16) & 0xFFu);
+                const int da = (int)((dst >> 24) & 0xFFu);
+                const int alpha = (int)a;
+                const int inv = 255 - alpha;
+                const int outR = (r * alpha + dr * inv) / 255;
+                const int outG = (g * alpha + dg * inv) / 255;
+                const int outB = (b * alpha + db * inv) / 255;
+                const int outA = alpha + da * inv / 255;
+                dst = (uint32_t)(outR | (outG << 8) | (outB << 16) | (outA << 24));
+            }
+        }
+        SDL_UnlockSurface(surface);
+        SDL_DestroySurface(surface);
+    }
+    return true;
+}
+
+bool loadMaskBinary(const std::filesystem::path& path, const ConvertOptions& options,
+                    std::vector<uint8_t>& mask, int& width, int& height, std::string& error) {
+    mask.clear();
+    width = 0;
+    height = 0;
+    Raster raster;
+    if (!loadRaster(path, false, options, raster, error)) return false;
+    width = raster.width;
+    height = raster.height;
+    mask.assign(raster.groupMap.size(), 0);
+    for (size_t i = 0; i < mask.size(); ++i) mask[i] = raster.groupMap[i] == 0 ? 1 : 0;
+    return true;
 }
 
 } // namespace gds

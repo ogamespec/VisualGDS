@@ -1,9 +1,12 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "netlist_extract.h"
@@ -22,6 +25,8 @@ inline const char* logicLabel(LogicVal value) {
     }
 }
 
+// Slot order defines the sidebar rows; drawing order is kDrawOrder (bottom →
+// top). Power layers share the metal level and differ by datatype.
 struct LayerMeta {
     const char* key;
     const char* name;
@@ -29,13 +34,15 @@ struct LayerMeta {
     const char* type;
     int count;
     int level;
+    int datatype;
     uint32_t colorV1;
     uint32_t colorV2;
     uint32_t colorV3;
     bool visibleByDefault;
 };
 
-extern const std::array<LayerMeta, 7> kLayers;
+extern const std::array<LayerMeta, 12> kLayers;
+extern const std::array<int, 12> kDrawOrder;
 
 struct SignalDef {
     std::string id;
@@ -81,7 +88,7 @@ struct ProjectInfo {
     int layerCount = 0;
     int ignoredLayerCount = 0;
     std::string ignoredLayers;
-    std::array<int, 7> layerCounts{};
+    std::array<int, 12> layerCounts{};
     double dbuMeters = 1e-9;
     double widthUm = 0.0;
     double heightUm = 0.0;
@@ -99,6 +106,7 @@ struct Settings {
     bool showHints = true;
     int runDelayMs = 320;
     int runMultiplier = 1;
+    bool pixelSnap = true; // lock deep GDS zoom to whole layout grid cells
     bool apiEnabled = false;
     int apiPort = 7431;
 };
@@ -126,9 +134,25 @@ struct WizardSource {
     std::string layerKey;
 };
 
+// Result of a background wizard conversion, marshalled from the worker
+// thread through wizardJobMutex (keeps gds.h out of this header).
+struct WizardJobResult {
+    bool ok = false;
+    std::filesystem::path output;
+    int polygons = 0;
+    int angleCount = 0;
+    int skipped = 0;
+    int colorGroups = 0;
+    int vddVias = 0;
+    int gndVias = 0;
+    std::string warning;
+    std::string error;
+};
+
 class App {
 public:
     App();
+    ~App();
 
     void init(const std::filesystem::path& dataDirectory);
     void tick(float dt);
@@ -179,7 +203,7 @@ public:
     void showToast(const std::string& text, float seconds = 3.2f);
     int layerCount(int index) const;
     void setGdsProject(const std::filesystem::path& sourcePath, const std::string& cellName,
-                       int polygons, int layerCount, const std::array<int, 7>& layerCounts,
+                       int polygons, int layerCount, const std::array<int, 12>& layerCounts,
                        int ignoredLayerCount, const std::string& ignoredLayers,
                        double dbuMeters, double widthUm, double heightUm,
                        double previewOriginXnm, double previewTopYnm, double previewNmPerPixel);
@@ -192,7 +216,7 @@ public:
     ModalKind modal = ModalKind::None;
     Settings settings;
     ProjectInfo project;
-    std::array<bool, 7> layerVisible{};
+    std::array<bool, 12> layerVisible{};
 
     // simulation state
     int step = 0;
@@ -211,6 +235,22 @@ public:
     float zoom[3] = {1.0f, 1.0f, 1.0f};
     float panX[3] = {0.0f, 0.0f, 0.0f};
     float panY[3] = {0.0f, 0.0f, 0.0f};
+
+    // GDS canvas view, kept in doubles so pixel-level zoom stays exact.
+    // `zoom` scales the fitted die; the centre is in die fractions counted
+    // from the top-left corner. Settings::pixelSnap locks a deep zoom to
+    // whole cells of the layout grid (one mask pixel for PNG-derived GDS).
+    struct GdsView {
+        double zoom = 1.0;
+        double centerX = 0.5;
+        double centerY = 0.5;
+    };
+    GdsView gdsView[3];
+    // Scripted zoom request: the next canvas draw makes one layout grid cell
+    // exactly this many screen pixels (negative = none).
+    double gdsPxPerUnitRequest = -1.0;
+    // Diagnostics: the effective canvas view is written here on every draw.
+    std::filesystem::path gdsViewDumpPath;
 
     // content
     std::vector<SignalDef> signals;
@@ -239,7 +279,18 @@ public:
     float wizardProgress = 0.0f;
     int wizardSkipped = 0;
     int wizardColorGroups = 0;
+    int wizardVddVias = 0;
+    int wizardGndVias = 0;
     std::string wizardWarning;
+
+    // Wizard conversion runs on a worker thread so the UI keeps drawing;
+    // results are drained in tick(). The output path may be pinned by the
+    // user ("Сохранить как…"); empty override = auto name in exportDir.
+    std::filesystem::path wizardOutputOverride;
+    uint64_t wizardPreviewStamp = 1; // bumped whenever wizardSources change
+    bool wizardConversionRunning() const { return wizardJobState.load(std::memory_order_relaxed) == 1; }
+    bool startWizardConversion(const std::filesystem::path& output);
+    std::filesystem::path wizardTargetPath() const; // override or auto name in exportDir
 
     // GDS -> extracted transistor netlist.
     bool gdsExtractionDone = false;
@@ -261,7 +312,6 @@ public:
     bool runWizardConversion();
     bool extractGds(const std::filesystem::path& path);
     bool openGdsAndExtractFromDialog();
-    void resetWizardPresets();
     std::string lastVcdPath;
 
     // GDS netlist simulation.  The demo engine above is left intact; the GDS
@@ -297,10 +347,19 @@ private:
     void saveDemoSimulationState();
     void restoreDemoSimulationState();
     void configureNetlistProbes();
+    void drainWizardJob();
+    void applyWizardJobResult(const WizardJobResult& result);
     std::vector<SignalDef> demoSavedSignals;
     std::vector<ScenarioRule> demoSavedRules;
     bool demoSimulationSaved = false;
     bool netlistProbesChosen = false;
+
+    // Wizard conversion job plumbing (see startWizardConversion).
+    std::thread wizardJobThread;
+    std::atomic<int> wizardJobState{0}; // 0 idle · 1 running · 2 finished
+    std::atomic<float> wizardJobProgress{0.0f};
+    std::mutex wizardJobMutex;
+    WizardJobResult wizardJobResult;
 };
 
 const char* layoutName(int layout);

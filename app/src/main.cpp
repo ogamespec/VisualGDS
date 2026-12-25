@@ -1,4 +1,5 @@
 #include "app.h"
+#include "gds_view.h"
 #include "ui_core.h"
 
 #include "imgui.h"
@@ -8,6 +9,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -27,6 +29,14 @@ struct CommandLine {
     std::string gdsPath;
     std::string openGdsPath;
     int layout = -1;
+    double zoom = 0.0;
+    double centerXUm = 0.0;
+    double centerYUm = 0.0;
+    bool hasCenter = false;
+    std::string layers;      // "4/0,5,6/2": only these GDS layer/datatype slots stay visible
+    double pxPerUnit = 0.0;  // one layout grid cell in this many screen pixels
+    bool noSnap = false;
+    std::string dumpView;    // file receiving the effective canvas view
     bool demo = false;
     bool simulate = false;
     int width = 1600;
@@ -47,6 +57,20 @@ CommandLine parseArgs(int argc, char** argv) {
         else if (arg == "--sim") options.simulate = true;
         else if (arg == "--script" && i + 1 < argc) options.script = argv[++i];
         else if (arg == "--layout" && i + 1 < argc) options.layout = std::atoi(argv[++i]);
+        else if (arg == "--zoom" && i + 1 < argc) options.zoom = std::atof(argv[++i]);
+        else if (arg == "--px-per-unit" && i + 1 < argc) options.pxPerUnit = std::atof(argv[++i]);
+        else if (arg == "--no-snap") options.noSnap = true;
+        else if (arg == "--layers" && i + 1 < argc) options.layers = argv[++i];
+        else if (arg == "--dump-view" && i + 1 < argc) options.dumpView = argv[++i];
+        else if (arg == "--center" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const size_t comma = value.find(',');
+            if (comma != std::string::npos) {
+                options.centerXUm = std::atof(value.substr(0, comma).c_str());
+                options.centerYUm = std::atof(value.substr(comma + 1).c_str());
+                options.hasCenter = true;
+            }
+        }
         else if (arg == "--console") options.keepConsole = true;
         else if (arg == "--width" && i + 1 < argc) options.width = std::clamp(std::atoi(argv[++i]), 1200, 3840);
         else if (arg == "--height" && i + 1 < argc) options.height = std::clamp(std::atoi(argv[++i]), 760, 2400);
@@ -91,6 +115,28 @@ struct UiScript {
     std::vector<ScriptEvent> events;
     int endFrame = 0;
 };
+
+// "4/0,5,6/2": the slots whose layer (and datatype, when given) are listed
+// stay visible, every other slot is hidden.
+void applyLayerFilter(App& app, const std::string& spec) {
+    std::array<bool, 12> keep{};
+    size_t begin = 0;
+    while (begin <= spec.size()) {
+        const size_t end = spec.find(',', begin);
+        const std::string item = spec.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        const size_t slash = item.find('/');
+        const int layer = std::atoi(item.c_str());
+        const int datatype = slash == std::string::npos ? 0 : std::atoi(item.c_str() + slash + 1);
+        for (int slot = 0; slot < (int)kLayers.size(); ++slot) {
+            if (gdsview::kLayerNumbers[(size_t)slot] != layer) continue;
+            if (slash != std::string::npos && gdsview::kLayerDatatypes[(size_t)slot] != datatype) continue;
+            keep[(size_t)slot] = true;
+        }
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    for (int slot = 0; slot < (int)kLayers.size(); ++slot) app.layerVisible[(size_t)slot] = keep[(size_t)slot];
+}
 
 UiScript parseUiScript(const std::string& source) {
     UiScript script;
@@ -191,6 +237,24 @@ int main(int argc, char** argv) {
     } else if (options.demo) {
         app.activateDemoProject();
     }
+    App::GdsView& gdsView = app.gdsView[(int)app.layout];
+    if (options.zoom > 0.0) gdsView.zoom = std::max(1.0, options.zoom);
+    if (options.pxPerUnit > 0.0) app.gdsPxPerUnitRequest = options.pxPerUnit;
+    if (options.noSnap) app.settings.pixelSnap = false;
+    if (options.hasCenter && !viewerPath.empty()) {
+        // Aim the viewer at a die point (um) for scripted inspection.
+        const int layoutIndex = (int)app.layout;
+        const double dieWnm = app.project.previewNmPerPixel * (double)std::max(1, resources.sceneWidth(layoutIndex));
+        const double dieHnm = app.project.previewNmPerPixel * (double)std::max(1, resources.sceneHeight(layoutIndex));
+        if (dieWnm > 0.0) {
+            gdsView.centerX = (options.centerXUm * 1000.0 - app.project.previewOriginXnm) / dieWnm;
+        }
+        if (dieHnm > 0.0) {
+            gdsView.centerY = (app.project.previewTopYnm - options.centerYUm * 1000.0) / dieHnm;
+        }
+    }
+    if (!options.layers.empty() && !viewerPath.empty()) applyLayerFilter(app, options.layers);
+    app.gdsViewDumpPath = options.dumpView;
     if (!options.gdsPath.empty()) {
         app.extractGds(std::filesystem::path(options.gdsPath));
     }

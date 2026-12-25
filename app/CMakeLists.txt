@@ -56,6 +56,7 @@ add_executable(VisualGDS
   src/gds_view.cpp
   src/netlist_extract.cpp
   src/netlist_sim.cpp
+  src/pixel_raster.cpp
   src/polygon_raster.cpp
   src/ui_project.cpp
 )
@@ -83,6 +84,7 @@ add_executable(VisualGDSCoreTest
   src/gds_view.cpp
   src/netlist_extract.cpp
   src/netlist_sim.cpp
+  src/pixel_raster.cpp
   src/polygon_raster.cpp
 )
 target_include_directories(VisualGDSCoreTest PRIVATE src)
@@ -96,6 +98,8 @@ add_executable(VisualGDSConvert
   src/convert_main.cpp
   src/gds.cpp
   src/gds_keyhole.cpp
+  src/gds_reader.cpp
+  src/pixel_raster.cpp
 )
 target_include_directories(VisualGDSConvert PRIVATE src)
 target_link_libraries(VisualGDSConvert PRIVATE clipper2 SDL3::SDL3 comdlg32)

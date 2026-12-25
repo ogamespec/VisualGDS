@@ -40,63 +40,90 @@ Point64 closestPointOnSegment(const Point64& seg1, const Point64& seg2, const Po
 
 Point64 yIntersection(const Point64& a, const Point64& b, int64_t y) {
     const double dx = static_cast<double>(b.x - a.x);
-    if (dx == 0.0) return Point64(a.x, y);
     const double dy = static_cast<double>(b.y - a.y);
+    if (dx == 0.0) return Point64(a.x, y);
+    if (dy == 0.0) return Point64(a.x, y);
     const double slope = dy / dx;
     const double intercept = static_cast<double>(a.y) - slope * static_cast<double>(a.x);
-    if (dy == 0.0) return Point64(a.x, y);
     return Point64(static_cast<int64_t>(std::llround((static_cast<double>(y) - intercept) / slope)), y);
 }
 
-void joinAtClosestPointBelowHole(Path64& outer, Path64 hole) {
-    // hole[0] must be the hole's lowest point in image coordinates (y down).
-    // The connection is restricted to an owner segment below that point, so
-    // the zero-width cut cannot pass through holes which are not merged yet.
-    size_t highI = outer.size() - 1;
+// Connects `hole` to `outer` with a zero-width cut. The detour is
+// outer -> hole[0] -> the hole loop -> hole[0] -> outer again: the cut is
+// traversed once in each direction, so the filled area is exactly
+// outer minus hole. `step` is the layout grid (one mask pixel): the cut
+// leaves the hole at its highest point (GDS y grows up) and attaches to the
+// outer boundary at least one step higher, on a grid point.
+bool joinHole(Path64& outer, const Path64& hole, int64_t step) {
+    const size_t count = outer.size();
     const Point64 holePt = hole[0];
-    Point64 cpOuter;
-    int cpOuterIdx = -1;
+    Point64 best, bestStraight;
+    size_t bestSegment = count, bestStraightSegment = count;
     double bestDistance = std::numeric_limits<double>::max();
-    for (size_t i = 0; i < highI; ++i) {
-        const Point64& a = outer[i];
-        const Point64& nextPt = outer[(i + 1) % outer.size()];
-        if (a.y <= holePt.y && nextPt.y <= holePt.y) continue;
-        if (CrossProduct(holePt, a, nextPt) < 0) continue;
-
-        Point64 cp;
-        if (a.y <= holePt.y) {
-            const Point64 pt = yIntersection(a, nextPt, holePt.y + 1);
-            cp = closestPointOnSegment(pt, nextPt, holePt);
-        } else if (nextPt.y <= holePt.y) {
-            const Point64 pt = yIntersection(a, nextPt, holePt.y + 1);
-            cp = closestPointOnSegment(a, pt, holePt);
-        } else {
-            cp = closestPointOnSegment(a, nextPt, holePt);
+    double bestStraightDistance = std::numeric_limits<double>::max();
+    auto found = [&] { return bestSegment != count || bestStraightSegment != count; };
+    // Pass 0 keeps the cut away from the hole itself; pass 1 takes the
+    // closest point of any outer segment should pass 0 find nothing.
+    for (int pass = 0; pass < 2 && !found(); ++pass) {
+        for (size_t i = 0; i < count; ++i) {
+            const Point64& a = outer[i];
+            const Point64& nextPt = outer[(i + 1) % count];
+            if (pass == 0) {
+                if (a.y <= holePt.y && nextPt.y <= holePt.y) continue;
+                if (CrossProduct(holePt, a, nextPt) < 0) continue;
+            }
+            Point64 cp;
+            if (a.y <= holePt.y) {
+                const Point64 pt = yIntersection(a, nextPt, holePt.y + step);
+                cp = closestPointOnSegment(pt, nextPt, holePt);
+            } else if (nextPt.y <= holePt.y) {
+                const Point64 pt = yIntersection(a, nextPt, holePt.y + step);
+                cp = closestPointOnSegment(a, pt, holePt);
+            } else {
+                cp = closestPointOnSegment(a, nextPt, holePt);
+            }
+            const double ds = DistanceSqr(cp, holePt);
+            // A cut straight above the hole keeps the boundary Manhattan.
+            if (cp.x == holePt.x) {
+                if (ds < bestStraightDistance) {
+                    bestStraightDistance = ds;
+                    bestStraight = cp;
+                    bestStraightSegment = i;
+                }
+            } else if (ds < bestDistance) {
+                bestDistance = ds;
+                best = cp;
+                bestSegment = i;
+            }
+            if (ds == 0.0) break;
         }
-        const double ds = DistanceSqr(cp, holePt);
-        if (cpOuterIdx >= 0 && ds >= bestDistance) continue;
-        cpOuter = cp;
-        bestDistance = ds;
-        cpOuterIdx = static_cast<int>(i);
-        if (cp == nextPt) ++cpOuterIdx;
-        if (ds == 0.0) break;
     }
-    if (cpOuterIdx < 0) return;
-
-    if (cpOuter != outer[cpOuterIdx]) {
-        ++cpOuterIdx;
-        if ((size_t)cpOuterIdx > highI) cpOuterIdx = 0;
-        outer.insert(outer.begin() + cpOuterIdx, cpOuter);
+    if (bestStraightSegment != count) {
+        best = bestStraight;
+        bestSegment = bestStraightSegment;
     }
-    outer.insert(outer.begin() + cpOuterIdx, cpOuter);
-    ++cpOuterIdx;
-    if ((size_t)cpOuterIdx >= outer.size()) cpOuterIdx = 0;
+    if (bestSegment == count) return false;
 
-    hole.insert(hole.begin(), holePt);
-    outer.insert(outer.begin() + cpOuterIdx, hole.begin(), hole.end());
+    // The cut attaches to a vertex of the outer path; a closest point inside
+    // an edge becomes a new vertex first.
+    size_t at = bestSegment;
+    if (best != outer[bestSegment]) {
+        const size_t nextIndex = (bestSegment + 1) % count;
+        if (best == outer[nextIndex]) {
+            at = nextIndex;
+        } else {
+            outer.insert(outer.begin() + static_cast<ptrdiff_t>(bestSegment) + 1, best);
+            at = bestSegment + 1;
+        }
+    }
+    Path64 detour(hole);
+    detour.push_back(holePt);
+    detour.push_back(outer[at]);
+    outer.insert(outer.begin() + static_cast<ptrdiff_t>(at) + 1, detour.begin(), detour.end());
+    return true;
 }
 
-bool keyholeOuter(const std::unique_ptr<PolyPath64>& outer, Paths64& paths) {
+bool keyholeOuter(const std::unique_ptr<PolyPath64>& outer, Paths64& paths, int64_t step) {
     if (!outer->Count()) {
         paths.push_back(outer->Polygon());
         return true;
@@ -107,7 +134,7 @@ bool keyholeOuter(const std::unique_ptr<PolyPath64>& outer, Paths64& paths) {
     for (const auto& hole : *outer) {
         Path64 p = hole->Polygon();
         const size_t index = lowestPointIndex(p);
-        if (index > 0) std::rotate(p.begin(), p.begin() + (ptrdiff_t)index, p.end());
+        if (index > 0) std::rotate(p.begin(), p.begin() + static_cast<ptrdiff_t>(index), p.end());
         holes.push_back(std::move(p));
     }
     std::sort(holes.begin(), holes.end(), [](const Path64& a, const Path64& b) {
@@ -115,13 +142,15 @@ bool keyholeOuter(const std::unique_ptr<PolyPath64>& outer, Paths64& paths) {
     });
 
     Path64 merged = outer->Polygon();
-    for (Path64& hole : holes) joinAtClosestPointBelowHole(merged, hole);
+    for (const Path64& hole : holes) {
+        if (!joinHole(merged, hole, step)) return false;
+    }
     paths.push_back(std::move(merged));
 
     // Nested islands inside holes become standalone polygons.
     for (const auto& hole : *outer) {
         for (const auto& nestedOuter : *hole) {
-            if (!keyholeOuter(nestedOuter, paths)) return false;
+            if (!keyholeOuter(nestedOuter, paths, step)) return false;
         }
     }
     return true;
@@ -129,9 +158,10 @@ bool keyholeOuter(const std::unique_ptr<PolyPath64>& outer, Paths64& paths) {
 
 } // namespace
 
-bool keyholePolyTree(const PolyTree64& tree, Paths64& solution) {
+bool keyholePolyTree(const PolyTree64& tree, Paths64& solution, int64_t gridStep) {
+    if (gridStep < 1) gridStep = 1;
     for (const auto& outer : tree) {
-        if (!keyholeOuter(outer, solution)) return false;
+        if (!keyholeOuter(outer, solution, gridStep)) return false;
     }
     return true;
 }

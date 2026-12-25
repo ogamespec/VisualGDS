@@ -52,4 +52,7 @@ std::string pathToUtf8(const std::filesystem::path& path);
 
 std::filesystem::path pickGdsFile();
 
+// Native "Save As" dialog for GDS results. `suggested` pre-fills the name.
+std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested);
+
 } // namespace gdsio

@@ -1,13 +1,19 @@
 #pragma once
 
 #include "app.h"
+#include "pixel_raster.h"
 
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
 
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -124,7 +130,7 @@ struct SceneTextures {
     bool attempted = false;
     int width = 0;
     int height = 0;
-    SDL_Texture* layers[7] = {};
+    SDL_Texture* layers[12] = {};
     SDL_Texture* preview = nullptr;
 };
 
@@ -135,7 +141,58 @@ struct ResourceCache {
     bool gdsLoaded = false;
     int gdsWidth = 0;
     int gdsHeight = 0;
-    std::array<SDL_Texture*, 7> gdsLayers{};
+    double gdsDbuToNm = 1.0;
+
+    // GDS canvas: the visible window is rasterized on a worker thread with
+    // exact area coverage, the visible layers are composited into one
+    // straight-alpha image and it is blitted 1:1 onto whole screen pixels.
+    // Three frame buffers rotate: shown, rendering, ready for upload; a
+    // stale frame is drawn where its pixels belong until the next one lands.
+    pixel::Scene gdsScene;
+    struct GdsJob {
+        pixel::View view;
+        std::vector<int> order; // slots, bottom to top
+        std::array<pixel::LayerStyle, 12> styles{};
+    };
+    enum class GdsFrameState { Free, Rendering, Ready, Shown };
+    struct GdsFrame {
+        pixel::View view;
+        std::vector<uint32_t> rgba;
+    };
+    std::array<GdsFrame, 3> gdsFrames;
+    std::array<GdsFrameState, 3> gdsFrameStates = {GdsFrameState::Free, GdsFrameState::Free,
+                                                    GdsFrameState::Free};
+    int gdsReadyFrame = -1;
+    int gdsShownFrame = -1;
+    GdsJob gdsRequestedJob;
+    bool gdsRequestedValid = false;
+    GdsJob gdsQueuedJob;
+    int gdsQueuedFrame = -1;
+    bool gdsJobQueued = false;
+    std::thread gdsWorker;
+    std::mutex gdsWorkerMutex;
+    std::condition_variable gdsWorkerCv;
+    bool gdsWorkerStop = false;
+    SDL_Texture* gdsViewportTexture = nullptr;
+    int gdsViewportTextureWidth = 0;
+    int gdsViewportTextureHeight = 0;
+
+    // Wizard live preview: a composite of the loaded mask PNGs, built on a
+    // worker thread and uploaded here when ready. `wizardPreviewStamp` is the
+    // App::wizardPreviewStamp value the current texture reflects.
+    SDL_Texture* wizardPreview = nullptr;
+    int wizardPreviewWidth = 0;
+    int wizardPreviewHeight = 0;
+    uint64_t wizardPreviewReadyStamp = 0;
+    bool wizardPreviewBuilding = false;
+    bool wizardPreviewJobDone = false; // guarded by wizardPreviewMutex
+    std::thread wizardPreviewThread;
+    std::mutex wizardPreviewMutex;
+    std::vector<uint32_t> wizardPreviewPixels;
+    int wizardPreviewPendingWidth = 0;
+    int wizardPreviewPendingHeight = 0;
+    uint64_t wizardPreviewPendingStamp = 0;
+    uint32_t wizardPreviewBackground = 0x060F1A;
 
     SDL_Texture* layerTexture(int layout, int layerIndex);
     SDL_Texture* previewTexture(int layout);
@@ -145,6 +202,24 @@ struct ResourceCache {
     bool loadGdsProject(const std::filesystem::path& path, App& app, std::string& error);
     void clearGdsProject();
     bool hasGdsProject() const { return gdsLoaded; }
+
+    // Hands the canvas view to the pipeline: uploads a finished frame and
+    // starts a render when the view or the layer styles changed. The first
+    // frame of a project is rendered synchronously so the canvas never blanks.
+    void updateGdsViewport(const GdsJob& job);
+    // Screen rectangle of the shown frame for the current view `now` with the
+    // canvas origin (x0, y0). False while nothing is shown yet.
+    bool gdsViewportPlacement(const pixel::View& now, int x0, int y0, ImVec2& pmin, ImVec2& pmax) const;
+
+    // Called each frame the wizard is open: launches the composite job when
+    // App::wizardPreviewStamp moved, uploads the finished buffer.
+    void updateWizardPreview(const App& app, uint32_t backgroundRgb);
+    ~ResourceCache();
+
+  private:
+    void gdsWorkerLoop();
+    void stopGdsWorker();
+    void uploadGdsFrame(size_t frame);
 };
 
 struct UI {

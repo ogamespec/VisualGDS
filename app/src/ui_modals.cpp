@@ -1,5 +1,8 @@
 #include "ui_core.h"
 
+#include "gds.h"
+#include "gds_reader.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -370,12 +373,21 @@ static void drawSettingsModal(UI& ui) {
 
 namespace {
 
-const char* kWizardTypeItems[7] = {
-    "Диффузия", "Карман (well)", "Поликремний", "Металл 1", "Виасы", "Метки", "Модули"
-};
+// Combo items mirror gds::kMaskTypes (stack order, bottom → top).
+const std::vector<const char*>& wizardTypeItems() {
+    static const std::vector<const char*> items = [] {
+        std::vector<const char*> out;
+        out.reserve(gds::kMaskTypes.size());
+        for (const gds::MaskTypeSpec& spec : gds::kMaskTypes) out.push_back(spec.title);
+        return out;
+    }();
+    return items;
+}
 
 int wizardTypeIndex(const std::string& type) {
-    for (int i = 0; i < 7; ++i) if (type == kWizardTypeItems[i]) return i;
+    for (int i = 0; i < (int)gds::kMaskTypes.size(); ++i) {
+        if (type == gds::kMaskTypes[(size_t)i].title) return i;
+    }
     return 0;
 }
 
@@ -438,17 +450,13 @@ static void drawWizardModal(UI& ui) {
     ui.text(countChip.right() + 10.0f, bodyY + 3.0f, "новый набор → «Очистить» · меньше уровень — ниже слой", th.dim, 10, false);
     const Rect addButton{bodyX + mainW - 116.0f, bodyY - 3.0f, 116.0f, 28.0f};
     const Rect clearButton{addButton.x - 10.0f - 90.0f, bodyY - 3.0f, 90.0f, 28.0f};
-    const Rect presetButton{clearButton.x - 8.0f - 100.0f, bodyY - 3.0f, 100.0f, 28.0f};
-    if (ui.button(presetButton, "Набор SM83", ButtonStyle::Default, Icon::None, true, 9, true)) {
-        app.resetWizardPresets();
-        app.showToast("Набор SM83 восстановлен");
-    }
     if (ui.button(clearButton, "Очистить", ButtonStyle::Default, Icon::None, true, 9, true)) {
         app.wizardSources.clear();
         app.wizardDone = false;
         app.wizardWarning.clear();
         app.wizardSkipped = 0;
         app.wizardColorGroups = 0;
+        ++app.wizardPreviewStamp;
         app.showToast("Список масок очищен");
     }
     if (ui.button(addButton, "Добавить PNG", ButtonStyle::Default, Icon::Plus, true, 10, true)) {
@@ -525,15 +533,19 @@ static void drawWizardModal(UI& ui) {
         ImGui::SetCursorScreenPos(ImVec2(typeX + 6.0f, rowY + 12.0f));
         ImGui::SetNextItemWidth(typeW - 12.0f);
         int typeIdx = wizardTypeIndex(src.type);
-        if (ImGui::Combo("##type", &typeIdx, kWizardTypeItems, 7)) {
-            src.type = kWizardTypeItems[typeIdx];
-            src.isPattern = std::string(src.type) == "Виасы";
-            src.auxiliary = src.type == "Метки" || src.type == "Модули";
+        if (ImGui::Combo("##type", &typeIdx, wizardTypeItems().data(), (int)wizardTypeItems().size())) {
+            const gds::MaskTypeSpec& spec = gds::kMaskTypes[(size_t)typeIdx];
+            src.type = spec.title;
+            src.level = spec.level;
+            src.datatype = spec.datatype;
+            src.isPattern = std::strncmp(src.type.c_str(), "Виас", 8) == 0;
+            src.auxiliary = spec.auxiliary;
             src.splitColors = !src.auxiliary;
             app.wizardDone = false;
             app.wizardWarning.clear();
             app.wizardSkipped = 0;
             app.wizardColorGroups = 0;
+            ++app.wizardPreviewStamp;
         }
         ImGui::PopID();
 
@@ -545,6 +557,7 @@ static void drawWizardModal(UI& ui) {
             app.wizardWarning.clear();
             app.wizardSkipped = 0;
             app.wizardColorGroups = 0;
+            ++app.wizardPreviewStamp;
         }
         const Rect plusRect{levelX + levelW - 25.0f, cy - 12.0f, 20.0f, 24.0f};
         if (ui.button(plusRect, "", ButtonStyle::Default, Icon::Plus, true, 9, true)) {
@@ -553,6 +566,7 @@ static void drawWizardModal(UI& ui) {
             app.wizardWarning.clear();
             app.wizardSkipped = 0;
             app.wizardColorGroups = 0;
+            ++app.wizardPreviewStamp;
         }
         char levelText[8];
         std::snprintf(levelText, sizeof(levelText), "%d", src.level);
@@ -601,17 +615,37 @@ static void drawWizardModal(UI& ui) {
     const float noteY = table.bottom() + 10.0f;
     const Rect note{bodyX, noteY, mainW, 48.0f};
     ui.panel(note, th.panel2, 10.0f, th.lineSoft, 1.0f);
-    if (app.wizardDone) {
-        ui.icon(Icon::CheckCircle, {note.x + 11.0f, note.y + 9.0f, 14.0f, 14.0f}, th.chipGreenFg, 1.5f);
-        char text[160];
-        if (app.wizardSkipped > 0) {
-            std::snprintf(text, sizeof(text), "GDS сохранён: %d полигонов, %d контуров 45°, пропущено %d.",
-                          app.wizardPolygons, app.wizardAngleCount, app.wizardSkipped);
-        } else {
-            std::snprintf(text, sizeof(text), "GDS сохранён: %d полигонов, %d контуров 45°.",
-                          app.wizardPolygons, app.wizardAngleCount);
+    const bool converting = app.wizardConversionRunning();
+    if (converting) {
+        ui.icon(Icon::Clock, {note.x + 11.0f, note.y + 9.0f, 14.0f, 14.0f}, th.accent, 1.5f);
+        ui.text(note.x + 32.0f, note.y + 8.0f, "Конвертация PNG-масок в GDS…", th.ink2, 10, true);
+        const float fraction = std::clamp(app.wizardProgress, 0.0f, 1.0f);
+        const Rect barBg{note.x + 32.0f, note.y + 28.0f, note.w - 96.0f, 8.0f};
+        ui.panel(barBg, th.panel3, 4.0f, th.lineSoft, 1.0f);
+        if (fraction > 0.0f) {
+            ui.dl->AddRectFilled(ImVec2(barBg.x, barBg.y),
+                                 ImVec2(barBg.x + (barBg.w - 2.0f) * fraction, barBg.bottom() - 1.0f),
+                                 th.accent, 3.0f);
         }
-        ui.text(note.x + 32.0f, note.y + 8.0f, text, th.ink2, 10, true);
+        char percent[16];
+        std::snprintf(percent, sizeof(percent), "%d%%", (int)std::lround(fraction * 100.0f));
+        ui.text(barBg.right() + 10.0f, note.y + 23.0f, percent, th.muted, 9, true);
+    } else if (app.wizardDone) {
+        ui.icon(Icon::CheckCircle, {note.x + 11.0f, note.y + 9.0f, 14.0f, 14.0f}, th.chipGreenFg, 1.5f);
+        std::string text;
+        if (app.wizardSkipped > 0) {
+            text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов, " +
+                   std::to_string(app.wizardAngleCount) + " контуров 45°, пропущено " +
+                   std::to_string(app.wizardSkipped) + ".";
+        } else {
+            text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов, " +
+                   std::to_string(app.wizardAngleCount) + " контуров 45°.";
+        }
+        if (app.wizardVddVias > 0 || app.wizardGndVias > 0) {
+            text += "  ·  виасы по цвету: VDD " + std::to_string(app.wizardVddVias) +
+                    ", GND " + std::to_string(app.wizardGndVias);
+        }
+        ui.text(note.x + 32.0f, note.y + 8.0f, text.c_str(), th.ink2, 10, true);
         ui.dl->PushClipRect(ImVec2(note.x + 32.0f, note.y), ImVec2(note.right() - 10.0f, note.bottom()), true);
         ui.text(note.x + 32.0f, note.y + 24.0f, app.wizardOutput.c_str(), th.dim, 9, false);
         ui.dl->PopClipRect();
@@ -626,13 +660,21 @@ static void drawWizardModal(UI& ui) {
                      th.muted, 9, false);
     }
 
-    // Preview and summary on the right.
+    // Preview and summary on the right. The live preview is a composite of
+    // the loaded mask PNGs, assembled on a worker thread; while it builds the
+    // demo sample image stays visible.
     const float sideY = bodyY;
+    const uint32_t previewBg = th.light ? 0xFBF8F2u : 0x060F1Au;
+    ui.res->updateWizardPreview(app, previewBg);
+    const bool previewLive = !app.wizardSources.empty() && ui.res->wizardPreview != nullptr &&
+                             ui.res->wizardPreviewReadyStamp == app.wizardPreviewStamp;
     ui.text(sideX, sideY, "Предпросмотр", th.ink, 13, true);
     ui.dl->AddCircleFilled(ImVec2(sideX + sideW - 92.0f, sideY + 9.0f), 2.4f, th.accent);
-    ui.text(sideX + sideW - 85.0f, sideY + 2.0f, app.wizardDone ? "готово" : "исходные слои", th.muted, 9, false);
+    const char* previewLabel = ui.res->wizardPreviewBuilding ? "обновление…"
+        : previewLive ? "маски" : "образец";
+    ui.text(sideX + sideW - 85.0f, sideY + 2.0f, previewLabel, th.muted, 9, false);
     const Rect preview{sideX, sideY + 28.0f, sideW, 222.0f};
-    drawCover(ui, ui.res->previewTexture((int)app.layout), preview);
+    drawCover(ui, previewLive ? ui.res->wizardPreview : ui.res->previewTexture((int)app.layout), preview);
     ui.stroke(preview, th.line, 12.0f, 1.0f);
     {
         const Rect tag{preview.x + 10.0f, preview.y + 10.0f, 58.0f, 22.0f};
@@ -673,12 +715,25 @@ static void drawWizardModal(UI& ui) {
     if (app.wizardDone) {
         ui.icon(Icon::CheckCircle, {proof.x + 11.0f, proof.y + 11.0f, 14.0f, 14.0f}, th.chipGreenFg, 1.5f);
         ui.text(proof.x + 32.0f, proof.y + 9.0f, "GDS готов к записи", th.ink2, 10, true);
-        ui.paragraph({proof.x + 32.0f, proof.y + 26.0f, proof.w - 42.0f, 24.0f}, app.wizardOutput.c_str(), th.dim, 8, false);
+        ui.dl->PushClipRect(ImVec2(proof.x + 32.0f, proof.y), ImVec2(proof.right() - 10.0f, proof.bottom()), true);
+        ui.text(proof.x + 32.0f, proof.y + 26.0f, app.wizardOutput.c_str(), th.dim, 8, false);
+        ui.dl->PopClipRect();
     } else {
         ui.icon(Icon::Info, {proof.x + 11.0f, proof.y + 11.0f, 14.0f, 14.0f}, th.accent, 1.5f);
-        ui.text(proof.x + 32.0f, proof.y + 9.0f, "Готово к конвертации", th.ink2, 10, true);
-        ui.paragraph({proof.x + 32.0f, proof.y + 26.0f, proof.w - 42.0f, 24.0f},
-                     "Нажмите «Конвертировать», чтобы собрать GDS в папке exports.", th.dim, 8, false);
+        ui.text(proof.x + 32.0f, proof.y + 9.0f,
+                app.wizardOutputOverride.empty() ? "Сохранение: папка exports (авто)" : "Сохранение: путь задан",
+                th.ink2, 10, true);
+        const std::string target = "куда: " + app.wizardTargetPath().string();
+        ui.dl->PushClipRect(ImVec2(proof.x + 32.0f, proof.y), ImVec2(proof.right() - 10.0f, proof.bottom()), true);
+        ui.text(proof.x + 32.0f, proof.y + 26.0f, target.c_str(), th.dim, 8, false);
+        ui.dl->PopClipRect();
+        // Click anywhere on the panel to return to the automatic export name.
+        if (ui.hit(proof, true)) {
+            if (!app.wizardOutputOverride.empty()) {
+                app.wizardOutputOverride.clear();
+                app.showToast("Путь сброшен: снова папка exports");
+            }
+        }
     }
     const std::string simulatorNote = app.wizardColorGroups > 0
         ? ("Обработано цветовых групп: " + std::to_string(app.wizardColorGroups) +
@@ -694,8 +749,24 @@ static void drawWizardModal(UI& ui) {
     if (ui.button({modal.right() - 24.0f - 96.0f, footY + 12.0f, 96.0f, 34.0f}, "Закрыть", ButtonStyle::Default, Icon::None, true, 10, true)) {
         closeModal(ui);
     }
-    if (ui.button({modal.right() - 24.0f - 96.0f - 10.0f - 148.0f, footY + 12.0f, 148.0f, 34.0f}, "Конвертировать", ButtonStyle::Primary, Icon::Wand, true, 11, true)) {
-        app.runWizardConversion();
+    if (ui.button({modal.right() - 24.0f - 96.0f - 10.0f - 124.0f, footY + 12.0f, 124.0f, 34.0f}, "Сохранить как…",
+                  ButtonStyle::Default, Icon::Save, true, 10, true)) {
+        const std::filesystem::path chosen = gdsio::pickGdsSaveFile(app.wizardTargetPath());
+        if (!chosen.empty()) {
+            app.wizardOutputOverride = chosen;
+            app.showToast("GDS будет сохранён: " + gdsio::pathToUtf8(chosen.filename()));
+        }
+    }
+    char convertLabel[48];
+    if (converting) {
+        std::snprintf(convertLabel, sizeof(convertLabel), "Конвертация… %d%%",
+                      (int)std::lround(std::clamp(app.wizardProgress, 0.0f, 1.0f) * 100.0f));
+    } else {
+        std::snprintf(convertLabel, sizeof(convertLabel), "Конвертировать");
+    }
+    if (ui.button({modal.right() - 24.0f - 96.0f - 10.0f - 124.0f - 10.0f - 148.0f, footY + 12.0f, 148.0f, 34.0f},
+                  convertLabel, ButtonStyle::Primary, Icon::Wand, !converting, 11, true)) {
+        app.startWizardConversion(app.wizardTargetPath());
     }
     ui.dl->PopClipRect();
 }

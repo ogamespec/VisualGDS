@@ -1,11 +1,261 @@
 #include "app.h"
+#include "gds.h"
 #include "gds_view.h"
 #include "netlist_sim.h"
+#include "pixel_raster.h"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Pt = std::pair<double, double>;
+using Poly = std::vector<Pt>;
+
+// ---- reference: exact area of polygon ∩ pixel by convex clipping ----------
+
+Poly clipHalf(const Poly& poly, int axis, double limit, bool keepGreater) {
+    Poly out;
+    const size_t n = poly.size();
+    if (n == 0) return out;
+    auto coord = [&](const Pt& p) { return axis == 0 ? p.first : p.second; };
+    auto inside = [&](const Pt& p) { return keepGreater ? coord(p) >= limit : coord(p) <= limit; };
+    for (size_t i = 0; i < n; ++i) {
+        const Pt& a = poly[i];
+        const Pt& b = poly[(i + 1) % n];
+        const bool ina = inside(a);
+        const bool inb = inside(b);
+        if (ina) out.push_back(a);
+        if (ina != inb) {
+            const double t = (limit - coord(a)) / (coord(b) - coord(a));
+            out.emplace_back(a.first + (b.first - a.first) * t, a.second + (b.second - a.second) * t);
+        }
+    }
+    return out;
+}
+
+double shoelace(const Poly& poly) {
+    double area = 0.0;
+    for (size_t i = 0; i < poly.size(); ++i) {
+        const Pt& a = poly[i];
+        const Pt& b = poly[(i + 1) % poly.size()];
+        area += a.first * b.second - b.first * a.second;
+    }
+    return area * 0.5;
+}
+
+double oraclePixel(const std::vector<Poly>& polys, int x, int y) {
+    double total = 0.0;
+    for (const Poly& source : polys) {
+        Poly p = clipHalf(source, 0, (double)x, true);
+        p = clipHalf(p, 0, (double)x + 1.0, false);
+        p = clipHalf(p, 1, (double)y, true);
+        p = clipHalf(p, 1, (double)y + 1.0, false);
+        total += std::fabs(shoelace(p));
+    }
+    return std::min(1.0, total);
+}
+
+// Polygons are given in view pixels; the scene gets them in nm.
+std::vector<gdsio::Polygon> toScene(const std::vector<Poly>& polys, const pixel::View& view) {
+    std::vector<gdsio::Polygon> out;
+    for (const Poly& poly : polys) {
+        gdsio::Polygon polygon;
+        polygon.layer = 1;
+        for (const Pt& p : poly) {
+            polygon.points.push_back({view.leftNm + p.first * view.nmPerPixel,
+                                      view.topNm - p.second * view.nmPerPixel});
+        }
+        out.push_back(polygon);
+    }
+    return out;
+}
+
+// Returns the number of pixels whose coverage differs from the reference.
+int checkCoverage(const pixel::Scene& scene, const std::vector<Poly>& polys, const pixel::View& view,
+                  double tolerance, int& failures, const char* label, bool verbose) {
+    std::vector<float> coverage;
+    scene.coverageF(0, view, coverage);
+    int bad = 0;
+    double worst = 0.0;
+    for (int y = 0; y < view.height; ++y) {
+        for (int x = 0; x < view.width; ++x) {
+            const double expected = oraclePixel(polys, x, y);
+            const double diff = std::fabs((double)coverage[(size_t)y * (size_t)view.width + (size_t)x] - expected);
+            worst = std::max(worst, diff);
+            if (diff > tolerance) {
+                if (bad < 5 && verbose) {
+                    std::fprintf(stderr, "  %s pixel (%d,%d): got %.9f expected %.9f\n", label, x, y,
+                                 (double)coverage[(size_t)y * (size_t)view.width + (size_t)x], expected);
+                }
+                ++bad;
+            }
+        }
+    }
+    if (bad) {
+        ++failures;
+        std::fprintf(stderr, "coverage mismatch in %s: %d pixels, worst %.3g\n", label, bad, worst);
+    }
+    return bad;
+}
+
+int testPixelRaster() {
+    int failures = 0;
+    pixel::Scene scene;
+    scene.setDbuToNm(1.0);
+
+    const std::vector<std::vector<Poly>> cases = {
+        {{{0, 0}, {1, 0}, {1, 1}, {0, 1}}},                                   // unit square
+        {{{0.5, 0.25}, {1.5, 0.25}, {1.5, 1.75}, {0.5, 1.75}}},               // shifted square
+        {{{0, 0}, {3, 0}, {0, 3}}},                                           // right triangle
+        {{{2, 0}, {4, 2}, {2, 4}, {0, 2}}},                                   // diamond
+        {{{0.2, 0.1}, {9.3, 2.7}, {9.1, 3.0}, {0.0, 0.4}}},                   // thin sliver
+        {{{0, 0}, {2, 0}, {2, 1}, {1, 1}, {1, 3}, {3, 3}, {3, 1}, {2, 1}, {2, 0}, {4, 0}, {4, 4}, {0, 4}}}, // keyhole
+        {{{0, 0}, {2, 0}, {2, 2}, {0, 2}}, {{1, 1}, {3, 1}, {3, 3}, {1, 3}}}, // overlap
+        {{{0, 0}, {2, 0}, {2, 2}, {0, 2}}, {{3, 3}, {1, 3}, {1, 5}, {3, 5}}}, // reversed loop
+    };
+    const pixel::View views[] = {
+        {0, 0, 1.0, 6, 6}, {0.37, 0.21, 1.0, 6, 6}, {0, 0, 0.5, 12, 12}, {0, 0, 2.0, 3, 3},
+        {-7.3, 4.4, 0.31, 9, 9}, {1.13, 1.87, 0.013, 8, 8},
+    };
+    int checked = 0;
+    for (const auto& polys : cases) {
+        for (const pixel::View& view : views) {
+            scene.setLayer(0, toScene(polys, view));
+            checked += checkCoverage(scene, polys, view, 2e-7, failures, "analytic", true);
+            std::vector<Poly> reversed = polys;
+            for (Poly& poly : reversed) std::reverse(poly.begin(), poly.end());
+            scene.setLayer(0, toScene(reversed, view));
+            checked += checkCoverage(scene, reversed, view, 2e-7, failures, "analytic reversed", true);
+        }
+    }
+    std::fprintf(stderr, "pixel raster: analytic cases %d mismatching pixels\n", checked);
+
+    // Random star-shaped polygons at random views: diagonals of every slope.
+    std::mt19937 rng(20261225u);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    for (int trial = 0; trial < 80; ++trial) {
+        std::vector<Poly> polys;
+        const int shapeCount = 1 + (int)(unit(rng) * 3.0);
+        for (int s = 0; s < shapeCount; ++s) {
+            const double cx = unit(rng) * 12.0 - 1.0;
+            const double cy = unit(rng) * 12.0 - 1.0;
+            const int n = 5 + (int)(unit(rng) * 10.0);
+            Poly poly;
+            for (int i = 0; i < n; ++i) {
+                const double angle = 6.283185307179586 * (double)i / (double)n + unit(rng) * 0.4;
+                const double radius = 0.3 + unit(rng) * 5.0;
+                poly.emplace_back(cx + std::cos(angle) * radius, cy + std::sin(angle) * radius);
+            }
+            polys.push_back(poly);
+        }
+        pixel::View view;
+        view.nmPerPixel = std::pow(2.0, -2.0 + unit(rng) * 4.0);
+        view.leftNm = -unit(rng) * 3.0 * view.nmPerPixel;
+        view.topNm = -unit(rng) * 3.0 * view.nmPerPixel;
+        view.width = 12;
+        view.height = 12;
+        scene.setLayer(0, toScene(polys, view));
+        checkCoverage(scene, polys, view, 2e-7, failures, "random", true);
+    }
+    std::fprintf(stderr, "pixel raster: 80 random polygon sets checked, failures so far %d\n", failures);
+
+    // Edge index: a partial view (bucket lists) must equal the matching crop
+    // of the full view (plain edge order) on the same pixel grid.
+    {
+        std::vector<Poly> polys;
+        for (int i = 0; i < 400; ++i) {
+            const double x = unit(rng) * 990.0, y = unit(rng) * 990.0;
+            const double w = 1.0 + unit(rng) * 40.0, h = 1.0 + unit(rng) * 40.0;
+            const double cut = unit(rng) * std::min(w, h);
+            polys.push_back({{{x, y}, {x + w, y}, {x + w, y + h - cut}, {x + w - cut, y + h}, {x, y + h}}});
+        }
+        pixel::View full;
+        full.nmPerPixel = 2.0;
+        full.width = 500;
+        full.height = 500;
+        scene.setLayer(0, toScene(polys, full));
+        std::vector<float> fullCoverage;
+        scene.coverageF(0, full, fullCoverage);
+        int bad = 0;
+        for (int t = 0; t < 60; ++t) {
+            const int sx = 2 * (int)(unit(rng) * 230.0), sy = 2 * (int)(unit(rng) * 230.0);
+            pixel::View part;
+            part.leftNm = full.leftNm + (double)sx * full.nmPerPixel;
+            part.topNm = full.topNm - (double)sy * full.nmPerPixel;
+            part.nmPerPixel = full.nmPerPixel;
+            part.width = 8 + (int)(unit(rng) * 40.0);
+            part.height = 8 + (int)(unit(rng) * 40.0);
+            std::vector<float> partCoverage;
+            scene.coverageF(0, part, partCoverage);
+            for (int y = 0; y < part.height; ++y) {
+                for (int x = 0; x < part.width; ++x) {
+                    const float a = partCoverage[(size_t)y * (size_t)part.width + (size_t)x];
+                    const float b = fullCoverage[(size_t)(sy + y) * (size_t)full.width + (size_t)(sx + x)];
+                    if (std::fabs(a - b) > 1e-6) ++bad;
+                }
+            }
+        }
+        if (bad) {
+            ++failures;
+            std::fprintf(stderr, "edge index mismatch: %d pixels\n", bad);
+        } else {
+            std::fprintf(stderr, "pixel raster: edge index partial views match the full view\n");
+        }
+    }
+
+    // Composite: one opaque layer is its tint, stacked layers blend like the GPU did.
+    {
+        const std::vector<Poly> polys = {{{0, 0}, {4, 0}, {4, 4}, {0, 4}}, {{2, 2}, {6, 2}, {6, 6}, {2, 6}}};
+        const pixel::View view{0, 0, 1.0, 8, 8};
+        scene.setLayer(0, toScene({polys[0]}, view));
+        scene.setLayer(1, toScene({polys[1]}, view));
+        std::vector<pixel::LayerStyle> styles(2);
+        styles[0] = {0xC85066, 1.0f};
+        styles[1] = {0x40E39C, 0.6f};
+        std::vector<uint32_t> rgba;
+        scene.render(view, {0, 1}, styles.data(), rgba);
+        int bad = 0;
+        for (int y = 0; y < view.height; ++y) {
+            for (int x = 0; x < view.width; ++x) {
+                const uint32_t value = rgba[(size_t)y * (size_t)view.width + (size_t)x];
+                const bool inA = x >= 0 && x < 4 && y >= 0 && y < 4;
+                const bool inB = x >= 2 && x < 6 && y >= 2 && y < 6;
+                uint32_t expected = 0;
+                // uint32 value of the little-endian R, G, B, A bytes.
+                if (inA) expected = 0xFF6650C8u;
+                if (inB) {
+                    // 0.6 * 0x40E39C + 0.4 * 0xC85066
+                    if (inA) expected = 0xFF86A876u;
+                    else expected = 0x999CE340u;
+                }
+                if (value != expected) {
+                    if (bad < 8) {
+                        std::fprintf(stderr, "  composite (%d,%d): got %08X expected %08X\n", x, y, value, expected);
+                    }
+                    ++bad;
+                }
+            }
+        }
+        if (bad) {
+            ++failures;
+            std::fprintf(stderr, "composite mismatch: %d pixels\n", bad);
+        } else {
+            std::fprintf(stderr, "pixel raster: composite matches the blended reference\n");
+        }
+    }
+    return failures;
+}
+
+} // namespace
 
 int main() {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -33,19 +283,58 @@ int main() {
         std::fprintf(stderr, "VCD export failed\n");
         return 4;
     }
+    // The wizard no longer auto-loads the SM83 preset at startup; the test
+    // fills the source list the same way a user would via "Добавить PNG".
+    // Layers without a sample asset (vdd, gnd, metal2/3, vias2) are skipped.
+    for (const LayerMeta& layer : kLayers) {
+        const std::filesystem::path png = app.assetDir / "sources" / ("sm83_" + std::string(layer.key) + ".png");
+        std::error_code existsError;
+        if (!std::filesystem::exists(png, existsError)) continue;
+        WizardSource src;
+        src.path = png;
+        src.fileName = "sm83_" + std::string(layer.key) + ".png";
+        src.type = layer.type;
+        src.level = layer.level;
+        src.datatype = layer.datatype;
+        src.color = layer.colorV1;
+        src.isPattern = std::string(layer.key) == "vias";
+        src.auxiliary = std::string(layer.key) == "labels" || std::string(layer.key) == "modules";
+        src.splitColors = !src.auxiliary;
+        src.layerKey = layer.key;
+        app.wizardSources.push_back(std::move(src));
+    }
     const bool ok = app.runWizardConversion();
-    std::fprintf(stderr, "conversion ok=%d polygons=%d angles=%d output=%s\n", ok ? 1 : 0,
-                 app.wizardPolygons, app.wizardAngleCount, app.wizardOutput.c_str());
+    std::fprintf(stderr, "conversion ok=%d polygons=%d angles=%d vdd_vias=%d gnd_vias=%d output=%s\n",
+                 ok ? 1 : 0, app.wizardPolygons, app.wizardAngleCount, app.wizardVddVias,
+                 app.wizardGndVias, app.wizardOutput.c_str());
     if (!ok) return 5;
     if (!app.extractGds(app.wizardOutput)) {
         std::fprintf(stderr, "GDS extraction failed: %s\n", app.gdsExtractionError.c_str());
         return 6;
     }
-    std::fprintf(stderr, "extraction transistors=%d nmos=%d pmos=%d nets=%d errors=%d warnings=%d\n",
+    int powerNets = 0;
+    std::string powerNames;
+    for (const netlist::Net& net : app.gdsExtraction.nets) {
+        if (net.power == netlist::PowerRole::None) continue;
+        ++powerNets;
+        if (powerNames.size() < 40) {
+            if (!powerNames.empty()) powerNames += " ";
+            powerNames += net.name;
+        }
+    }
+    std::fprintf(stderr, "extraction transistors=%d nmos=%d pmos=%d nets=%d errors=%d warnings=%d "
+                 "power_sources=%d power_nets=%d [%s]\n",
                  app.gdsExtraction.counts.transistors, app.gdsExtraction.counts.nmos,
                  app.gdsExtraction.counts.pmos, app.gdsExtraction.counts.nets,
-                 app.gdsExtraction.counts.errors, app.gdsExtraction.counts.warnings);
+                 app.gdsExtraction.counts.errors, app.gdsExtraction.counts.warnings,
+                 app.gdsExtraction.counts.powerSources, powerNets, powerNames.c_str());
     if (app.gdsExtraction.counts.transistors <= 0) return 7;
+    if (app.wizardVddVias > 0 || app.wizardGndVias > 0) {
+        if (powerNets <= 0 || app.gdsExtraction.counts.powerSources <= 0) {
+            std::fprintf(stderr, "power vias were written but no power nets/sources extracted\n");
+            return 20;
+        }
+    }
     gdsview::Preview preview;
     std::string previewError;
     if (!gdsview::loadPreview(app.wizardOutput, preview, previewError)) {
@@ -95,6 +384,21 @@ int main() {
         std::fprintf(stderr, "app-level extraction failed: %s\n", app.gdsExtractionError.c_str());
         return 12;
     }
+    // Geometry-derived power: auto mapping must pick the merged VDD/GND nets.
+    const netsim::Mapping wizardMapping = netsim::autoMapping(app.gdsExtraction);
+    int vddPowerId = 0;
+    int gndPowerId = 0;
+    for (const netlist::Net& net : app.gdsExtraction.nets) {
+        if (net.power == netlist::PowerRole::Vdd) vddPowerId = net.id;
+        if (net.power == netlist::PowerRole::Gnd) gndPowerId = net.id;
+    }
+    std::fprintf(stderr, "wizard mapping: vdd=%d vss=%d (power net ids %d/%d)\n",
+                 wizardMapping.vddNet, wizardMapping.vssNet, vddPowerId, gndPowerId);
+    if (vddPowerId > 0 && gndPowerId > 0 &&
+        (wizardMapping.vddNet != vddPowerId || wizardMapping.vssNet != gndPowerId)) {
+        std::fprintf(stderr, "auto mapping did not pick the geometry-derived power nets\n");
+        return 21;
+    }
     if (!app.netlistSimulationReady()) {
         std::fprintf(stderr, "netlist simulation is not ready after extraction\n");
         return 13;
@@ -129,6 +433,114 @@ int main() {
         return 19;
     }
     std::fprintf(stderr, "app-level netlist simulation and demo restore ok\n");
+
+    // Pixel-exact rasterizer against an independent area reference.
+    {
+        const int failures = testPixelRaster();
+        if (failures != 0) return 22;
+    }
+
+    // Pixel-exact conversion: every source mask rasterized back from the GDS
+    // on its own pixel grid must equal the PNG foreground pixel for pixel.
+    {
+        gdsio::Library library;
+        gdsio::LoadOptions loadOptions;
+        std::string loadError;
+        if (!gdsio::load(app.wizardOutput, library, loadOptions, loadError)) {
+            std::fprintf(stderr, "pixel check: cannot load converted GDS: %s\n", loadError.c_str());
+            return 23;
+        }
+        const gds::ConvertOptions convertOptions;
+        const double dbuNm = library.dbuMeters * 1e9;
+        const double pitchNm = convertOptions.micrometerPerPixel * 1000.0;
+        std::string report;
+        int checked = 0;
+        for (const WizardSource& source : app.wizardSources) {
+            std::vector<uint8_t> mask;
+            int width = 0, height = 0;
+            std::string maskError;
+            if (!gds::loadMaskBinary(source.path, convertOptions, mask, width, height, maskError)) {
+                std::fprintf(stderr, "pixel check: %s\n", maskError.c_str());
+                return 23;
+            }
+            std::vector<gdsio::Polygon> polygons;
+            for (const gdsio::Polygon& polygon : library.polygons) {
+                if (polygon.layer == source.level) polygons.push_back(polygon);
+            }
+            pixel::Scene scene;
+            scene.setDbuToNm(dbuNm);
+            scene.setLayer(0, std::move(polygons));
+            // flipY: PNG row 0 is the top, i.e. y = height * pitch.
+            const pixel::View view{0.0, (double)height * pitchNm, pitchNm, width, height};
+            std::vector<uint8_t> coverage;
+            scene.coverage(0, view, coverage);
+            auto differs = [&](size_t i) {
+                // On the pixel grid every pixel is either fully inside or fully outside.
+                return coverage[i] != mask[i] * 255u;
+            };
+            long long different = 0;
+            for (size_t i = 0; i < mask.size(); ++i) different += differs(i) ? 1 : 0;
+            if (!report.empty()) report += ", ";
+            report += source.fileName + "=" + std::to_string(different);
+            if (different != 0) {
+                ++checked;
+                long long shown = 0;
+                for (size_t i = 0; i < mask.size() && shown < 5; ++i) {
+                    if (differs(i)) {
+                        std::fprintf(stderr, "  %s pixel (%d,%d): gds=%u png=%u\n", source.fileName.c_str(),
+                                     (int)(i % (size_t)width), (int)(i / (size_t)width), coverage[i], mask[i]);
+                        ++shown;
+                    }
+                }
+            }
+        }
+        std::fprintf(stderr, "pixel check (mask pixels differing from GDS): %s\n", report.c_str());
+        if (checked != 0) return 23;
+
+        // Rebuild cost of the whole converted layout in a 1180x850 viewport.
+        const auto start = std::chrono::steady_clock::now();
+        pixel::Scene scene;
+        scene.setDbuToNm(dbuNm);
+        double minX = 0, minY = 0, maxX = 0, maxY = 0;
+        bool have = false;
+        for (int slot = 0; slot < (int)kLayers.size(); ++slot) {
+            std::vector<gdsio::Polygon> polygons;
+            for (const gdsio::Polygon& polygon : library.polygons) {
+                if (polygon.layer == kLayers[(size_t)slot].level &&
+                    polygon.datatype == kLayers[(size_t)slot].datatype) {
+                    polygons.push_back(polygon);
+                }
+                for (const gdsio::Point& p : polygon.points) {
+                    const double x = p.x * dbuNm, y = p.y * dbuNm;
+                    if (!have) { minX = maxX = x; minY = maxY = y; have = true; continue; }
+                    minX = std::min(minX, x); maxX = std::max(maxX, x);
+                    minY = std::min(minY, y); maxY = std::max(maxY, y);
+                }
+            }
+            scene.setLayer(slot, std::move(polygons));
+        }
+        std::vector<pixel::LayerStyle> styles((size_t)kLayers.size());
+        std::vector<int> order;
+        for (int slot : kDrawOrder) {
+            styles[(size_t)slot] = {kLayers[(size_t)slot].colorV1, 1.0f};
+            order.push_back(slot);
+        }
+        std::vector<uint32_t> rgba;
+        double renderMs = 0.0;
+        for (int repeat = 0; repeat < 5; ++repeat) {
+            const auto t0 = std::chrono::steady_clock::now();
+            pixel::View view;
+            view.nmPerPixel = std::max(maxX - minX, maxY - minY) / 1180.0;
+            view.leftNm = minX;
+            view.topNm = maxY;
+            view.width = 1180;
+            view.height = 850;
+            scene.render(view, order, styles.data(), rgba);
+            renderMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        std::fprintf(stderr, "pixel raster: full-layout 1180x850 composite %.2f ms per frame (unit %.4g nm)\n",
+                     renderMs / 5.0, scene.unitNm());
+    }
     SDL_Quit();
     return 0;
 }
