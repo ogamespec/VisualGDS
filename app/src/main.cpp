@@ -168,7 +168,26 @@ UiScript parseUiScript(const std::string& source) {
                 cursor += 3;
             }
         } else if (token.rfind("wheel:", 0) == 0) {
-            script.events.push_back({cursor, 3, 0.0f, 0.0f, (float)std::atof(token.substr(6).c_str())});
+            // "wheel:dz" or the documented "wheel:x,y,dz": x,y place the
+            // cursor so the wheel lands on the widget under it.
+            const std::string args = token.substr(6);
+            const size_t c1 = args.find(',');
+            if (c1 == std::string::npos) {
+                script.events.push_back({cursor, 3, 0.0f, 0.0f, (float)std::atof(args.c_str())});
+            } else {
+                const float wx = (float)std::atof(args.substr(0, c1).c_str());
+                const size_t c2 = args.find(',', c1 + 1);
+                float wy = 0.0f;
+                float dz = 0.0f;
+                if (c2 == std::string::npos) {
+                    dz = (float)std::atof(args.substr(c1 + 1).c_str());
+                } else {
+                    wy = (float)std::atof(args.substr(c1 + 1, c2 - c1 - 1).c_str());
+                    dz = (float)std::atof(args.substr(c2 + 1).c_str());
+                }
+                script.events.push_back({cursor, 0, wx, wy});
+                script.events.push_back({cursor, 3, wx, wy, dz});
+            }
             cursor += 2;
         } else if (token.rfind("move:", 0) == 0) {
             const size_t comma = token.find(',', 5);

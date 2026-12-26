@@ -1186,7 +1186,7 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
     return y;
 }
 
-void drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
+float drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
     App& app = *ui.app;
     const Theme& th = *ui.th;
     const netlist::Extraction& ex = app.gdsExtraction;
@@ -1345,6 +1345,129 @@ void drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
                      th.dim, 9, false);
         ui.dl->PopClipRect();
     }
+    return footerY + 48.0f;
+}
+
+// The whole GDS sidebar content in virtual coordinates: collapsible layer
+// list, GDSII info, netlist block and (when extraction matches) the issues
+// block. Returns the bottom of the content so the scroll wrapper can clamp.
+float drawGdsSidebarContent(UI& ui, float sidebarW, float startY, bool showExtractHint) {
+    App& app = *ui.app;
+    const Theme& th = *ui.th;
+    static bool layersOpen = true;
+    float y = startY;
+
+    ui.icon(Icon::Layers, {16.0f, y + 2.0f, 15.0f, 15.0f}, th.muted, 1.5f);
+    ui.text(38.0f, y, "Слои", th.ink, 13, true);
+    int presentLayers = 0;
+    for (int count : app.project.layerCounts) {
+        if (count > 0) ++presentLayers;
+    }
+    char layerCountBuffer[32];
+    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / %d", presentLayers, (int)kLayers.size());
+    const Rect layersChevron{sidebarW - 42.0f, y + 1.0f, 28.0f, 24.0f};
+    if (ui.button(layersChevron, "", ButtonStyle::Default,
+                  layersOpen ? Icon::ChevronDown : Icon::ChevronRight, true, 10, true)) {
+        layersOpen = !layersOpen;
+    }
+    textRightMid(ui, layersChevron.x - 6.0f, y + 9.0f, layerCountBuffer, th.dim, 9, false);
+    y += 30.0f;
+    if (layersOpen) {
+        drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, (float)kLayers.size() * 38.0f}, (int)app.layout, 38.0f, 11,
+                       true, false);
+        y += (float)kLayers.size() * 38.0f + 10.0f;
+        ui.lineH(14.0f, sidebarW - 14.0f, y, th.lineSoft, 1.0f);
+        y += 15.0f;
+    }
+    ui.text(16.0f, y, "GDSII", th.dim, 9, true);
+    y += 22.0f;
+    const float infoX = 16.0f;
+    const float infoRight = sidebarW - 16.0f;
+    drawGdsInfoRow(ui, y, infoX, infoRight, "Файл", app.project.fileName, th.ink2);
+    drawGdsInfoRow(ui, y, infoX, infoRight, "Ячейка", app.project.cellName, th.ink2);
+    char dimensions[96];
+    std::snprintf(dimensions, sizeof(dimensions), "%.2f × %.2f мкм", app.project.widthUm, app.project.heightUm);
+    drawGdsInfoRow(ui, y, infoX, infoRight, "Размер", dimensions, th.ink2);
+    drawGdsInfoRow(ui, y, infoX, infoRight, "Полигонов", std::to_string(app.project.polygons), th.ink2);
+    drawGdsInfoRow(ui, y, infoX, infoRight, "Слоёв в GDS", std::to_string(app.project.layerCount), th.ink2);
+    char baseBuffer[64];
+    const double baseNm = app.project.dbuMeters * 1e9;
+    std::snprintf(baseBuffer, sizeof(baseBuffer), "%.4g нм", baseNm);
+    drawGdsInfoRow(ui, y, infoX, infoRight, "База", baseBuffer, th.ink2);
+    if (app.project.ignoredLayerCount > 0) {
+        std::string ignored = "не показаны: " + app.project.ignoredLayers;
+        drawGdsInfoRow(ui, y, infoX, infoRight, "Прочие слои", ignored, th.chipAmberFg);
+    }
+
+    if (app.gdsExtractionDone && app.gdsIssuesMatchProject) {
+        const float netlistEnd = drawGdsNetlistPanel(ui, sidebarW, y + 14.0f);
+        y = drawGdsIssuesPanel(ui, sidebarW, netlistEnd + 14.0f);
+    } else if (showExtractHint) {
+        const Rect note{14.0f, y + 14.0f, sidebarW - 28.0f, 76.0f};
+        ui.panel(note, th.panel2, 9.0f, th.lineSoft, 1.0f);
+        ui.icon(Icon::Info, {note.x + 11.0f, note.y + 12.0f, 14.0f, 14.0f}, th.chipBlueFg, 1.4f);
+        ui.paragraph({note.x + 31.0f, note.y + 8.0f, note.w - 42.0f, 60.0f},
+                     "GDS загружен в просмотрщик. Извлеките нетлист — и станет доступен симулятор подключений.",
+                     th.muted, 9, false);
+        y = note.bottom();
+    }
+    return y;
+}
+
+// Sidebar background + scrolling: the content is laid out once per frame in
+// virtual space, clipped to the panel, and the offset (wheel or scrollbar
+// drag) keeps the visible part in view.
+void drawGdsSidebarPanel(UI& ui, float sidebarW, float topY, bool showExtractHint) {
+    App& app = *ui.app;
+    const Theme& th = *ui.th;
+    const float H = ui.H;
+    const float panelH = std::max(120.0f, H - topY);
+    ui.dl->AddRectFilled(ImVec2(0, topY), ImVec2(sidebarW, H), th.panel);
+    ui.lineV(sidebarW, topY, H, th.line, 1.0f);
+
+    ui.dl->PushClipRect(ImVec2(0, topY), ImVec2(sidebarW, H), true);
+    const float contentY = topY + 16.0f - app.gdsSidebarScroll;
+    const float endY = drawGdsSidebarContent(ui, sidebarW, contentY, showExtractHint);
+    const float contentHeight = std::max(panelH, endY - contentY + 30.0f);
+    const float maxScroll = std::max(0.0f, contentHeight - panelH);
+    ui.dl->PopClipRect();
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool overPanel = io.MousePos.x >= 0.0f && io.MousePos.x <= sidebarW && io.MousePos.y >= topY &&
+                           io.MousePos.y <= H;
+    if (overPanel && !ui.blockInput && io.MouseWheel != 0.0f) {
+        app.gdsSidebarScroll -= io.MouseWheel * 56.0f;
+    }
+    app.gdsSidebarScroll = std::clamp(app.gdsSidebarScroll, 0.0f, maxScroll);
+
+    if (maxScroll <= 0.0f) return;
+    // Scrollbar on the right edge: thin track, draggable thumb.
+    const float trackW = 5.0f;
+    const float trackX = sidebarW - trackW - 3.0f;
+    const float trackY = topY + 4.0f;
+    const float trackH = panelH - 8.0f;
+    const float thumbH = std::max(28.0f, trackH * (trackH / contentHeight));
+    const float thumbY = trackY + (maxScroll > 0.0f ? app.gdsSidebarScroll / maxScroll : 0.0f) * (trackH - thumbH);
+    const Rect grab{trackX - 6.0f, thumbY - 3.0f, trackW + 12.0f, thumbH + 6.0f};
+    const bool hoveredThumb = grab.contains(io.MousePos);
+    static bool draggingThumb = false;
+    static float dragGrab = 0.0f;
+    if (!ui.blockInput && ImGui::IsMouseClicked(0) && hoveredThumb) {
+        draggingThumb = true;
+        dragGrab = io.MousePos.y - thumbY;
+    }
+    if (draggingThumb) {
+        if (!ImGui::IsMouseDown(0)) {
+            draggingThumb = false;
+        } else if (trackH > thumbH) {
+            const float t = std::clamp((io.MousePos.y - dragGrab - trackY) / (trackH - thumbH), 0.0f, 1.0f);
+            app.gdsSidebarScroll = t * maxScroll;
+        }
+    }
+    ui.dl->AddRectFilled(ImVec2(trackX, trackY), ImVec2(trackX + trackW, trackY + trackH),
+                         withAlpha(th.line, hoveredThumb || draggingThumb ? 0.30f : 0.18f), 2.5f);
+    ui.dl->AddRectFilled(ImVec2(trackX, thumbY), ImVec2(trackX + trackW, thumbY + thumbH),
+                         withAlpha(th.muted, hoveredThumb || draggingThumb ? 0.60f : 0.38f), 2.5f);
 }
 
 void drawGdsSimulation(UI& ui) {
@@ -1459,46 +1582,7 @@ void drawGdsSimulation(UI& ui) {
     ui.text(statusX, topH + 23.0f, line2, stats.conflicts > 0 ? th.chipCoralFg : th.muted, 9, false);
     ui.dl->PopClipRect();
 
-    ui.dl->AddRectFilled(ImVec2(0, contentTop), ImVec2(sidebarW, H), th.panel);
-    ui.lineV(sidebarW, contentTop, H, th.line, 1.0f);
-    float y = contentTop + 16.0f;
-    ui.icon(Icon::Layers, {16.0f, y + 2.0f, 15.0f, 15.0f}, th.muted, 1.5f);
-    ui.text(38.0f, y, "Слои", th.ink, 13, true);
-    int presentLayers = 0;
-    for (int count : app.project.layerCounts) {
-        if (count > 0) ++presentLayers;
-    }
-    char layerCountBuffer[32];
-    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / %d", presentLayers, (int)kLayers.size());
-    textRightMid(ui, sidebarW - 14.0f, y + 9.0f, layerCountBuffer, th.dim, 9, false);
-    y += 30.0f;
-    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, (float)kLayers.size() * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
-    y += (float)kLayers.size() * 38.0f + 10.0f;
-    ui.lineH(14.0f, sidebarW - 14.0f, y, th.lineSoft, 1.0f);
-    y += 15.0f;
-    ui.text(16.0f, y, "GDSII", th.dim, 9, true);
-    y += 22.0f;
-    const float infoX = 16.0f;
-    const float infoRight = sidebarW - 16.0f;
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Файл", app.project.fileName, th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Ячейка", app.project.cellName, th.ink2);
-    char dimensions[96];
-    std::snprintf(dimensions, sizeof(dimensions), "%.2f × %.2f мкм", app.project.widthUm, app.project.heightUm);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Размер", dimensions, th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Полигонов", std::to_string(app.project.polygons), th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Слоёв в GDS", std::to_string(app.project.layerCount), th.ink2);
-    char baseBuffer[64];
-    const double baseNm = app.project.dbuMeters * 1e9;
-    std::snprintf(baseBuffer, sizeof(baseBuffer), "%.4g нм", baseNm);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "База", baseBuffer, th.ink2);
-    if (app.project.ignoredLayerCount > 0) {
-        std::string ignored = "не показаны: " + app.project.ignoredLayers;
-        drawGdsInfoRow(ui, y, infoX, infoRight, "Прочие слои", ignored, th.chipAmberFg);
-    }
-    if (app.gdsExtractionDone && app.gdsIssuesMatchProject) {
-        const float netlistEnd = drawGdsNetlistPanel(ui, sidebarW, y + 14.0f);
-        drawGdsIssuesPanel(ui, sidebarW, netlistEnd + 14.0f);
-    }
+    drawGdsSidebarPanel(ui, sidebarW, contentTop, false);
 
     const float mainX = sidebarW + 14.0f;
     const float mainW = W - sidebarW - 28.0f;
@@ -1584,55 +1668,7 @@ void drawGdsViewer(UI& ui) {
     }
 
     const float sidebarW = 392.0f;
-    ui.dl->AddRectFilled(ImVec2(0, topH), ImVec2(sidebarW, H), th.panel);
-    ui.lineV(sidebarW, topH, H, th.line, 1.0f);
-    float y = topH + 16.0f;
-    ui.icon(Icon::Layers, {16.0f, y + 2.0f, 15.0f, 15.0f}, th.muted, 1.5f);
-    ui.text(38.0f, y, "Слои", th.ink, 13, true);
-    int presentLayers = 0;
-    for (int count : app.project.layerCounts) {
-        if (count > 0) ++presentLayers;
-    }
-    char layerCountBuffer[32];
-    std::snprintf(layerCountBuffer, sizeof(layerCountBuffer), "%d / %d", presentLayers, (int)kLayers.size());
-    textRightMid(ui, sidebarW - 14.0f, y + 9.0f, layerCountBuffer, th.dim, 9, false);
-    y += 30.0f;
-    drawLayersList(ui, {8.0f, y, sidebarW - 16.0f, (float)kLayers.size() * 38.0f}, (int)app.layout, 38.0f, 11, true, false);
-    y += (float)kLayers.size() * 38.0f + 10.0f;
-    ui.lineH(14.0f, sidebarW - 14.0f, y, th.lineSoft, 1.0f);
-    y += 15.0f;
-    ui.text(16.0f, y, "GDSII", th.dim, 9, true);
-    y += 22.0f;
-    const float infoX = 16.0f;
-    const float infoRight = sidebarW - 16.0f;
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Файл", app.project.fileName, th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Ячейка", app.project.cellName, th.ink2);
-    char dimensions[96];
-    std::snprintf(dimensions, sizeof(dimensions), "%.2f × %.2f мкм", app.project.widthUm, app.project.heightUm);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Размер", dimensions, th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Полигонов", std::to_string(app.project.polygons), th.ink2);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "Слоёв в GDS", std::to_string(app.project.layerCount), th.ink2);
-    char baseBuffer[64];
-    const double baseNm = app.project.dbuMeters * 1e9;
-    std::snprintf(baseBuffer, sizeof(baseBuffer), "%.4g нм", baseNm);
-    drawGdsInfoRow(ui, y, infoX, infoRight, "База", baseBuffer, th.ink2);
-    if (app.project.ignoredLayerCount > 0) {
-        std::string ignored = "не показаны: " + app.project.ignoredLayers;
-        drawGdsInfoRow(ui, y, infoX, infoRight, "Прочие слои", ignored, th.chipAmberFg);
-    }
-
-    if (app.gdsExtractionDone && app.gdsIssuesMatchProject) {
-        const float netlistEnd = drawGdsNetlistPanel(ui, sidebarW, y + 14.0f);
-        drawGdsIssuesPanel(ui, sidebarW, netlistEnd + 14.0f);
-    } else {
-        const float noteY = std::min(y + 14.0f, H - 110.0f);
-        const Rect note{14.0f, noteY, sidebarW - 28.0f, 76.0f};
-        ui.panel(note, th.panel2, 9.0f, th.lineSoft, 1.0f);
-        ui.icon(Icon::Info, {note.x + 11.0f, note.y + 12.0f, 14.0f, 14.0f}, th.chipBlueFg, 1.4f);
-        ui.paragraph({note.x + 31.0f, note.y + 8.0f, note.w - 42.0f, 60.0f},
-                     "GDS загружен в просмотрщик. Извлеките нетлист — и станет доступен симулятор подключений.",
-                     th.muted, 9, false);
-    }
+    drawGdsSidebarPanel(ui, sidebarW, topH, true);
 
     const Rect canvas{sidebarW + 14.0f, topH + 14.0f, W - sidebarW - 28.0f, H - topH - 28.0f};
     drawGdsCanvas(ui, canvas);

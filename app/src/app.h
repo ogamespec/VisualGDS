@@ -347,6 +347,9 @@ public:
     std::vector<uint16_t> netPickMap;
     int netPickMapWidth = 0;
     int netPickMapHeight = 0;
+    // Sidebar scroll offset in pixels; the content is drawn shifted and
+    // clipped, the scrollbar maps drags back into this offset.
+    float gdsSidebarScroll = 0.0f;
 
     bool addWizardSourceFromDialog();
     bool runWizardConversion();
