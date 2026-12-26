@@ -875,7 +875,31 @@ static void drawNetlistModal(UI& ui) {
 
         const Rect issuePanel{bodyX, infoY + 24.0f, bodyW, bodyBottom - (infoY + 24.0f)};
         ui.panel(issuePanel, th.panel2, 12.0f, th.lineSoft, 1.0f);
-        ui.text(issuePanel.x + 14.0f, issuePanel.y + 11.0f, "Проблемные места", th.ink, 12, true);
+        ui.text(issuePanel.x + 14.0f, issuePanel.y + 11.0f,
+                app.gdsNetlistModalTab == 0 ? "Проблемные места" : "Сверка SPICE", th.ink, 12, true);
+        // Tab switch: issues or the SPICE comparison.
+        {
+            const float tabH = 26.0f;
+            const char* tabs[2] = {"Проблемные места", "Сверка SPICE"};
+            float tabX = issuePanel.x + 14.0f + ui.measure("Проблемные места", 12, true).x + 22.0f;
+            for (int i = 0; i < 2; ++i) {
+                const float tabW = ui.measure(tabs[i], 9, true).x + 26.0f;
+                const Rect tabRect{tabX, issuePanel.y + 9.0f, tabW, tabH};
+                const bool active = app.gdsNetlistModalTab == i;
+                std::string tabLabel = tabs[i];
+                if (i == 1 && app.spiceLoaded) {
+                    const spice::Comparison& tabComparison = app.spiceBinding.comparison();
+                    const int problems = (int)tabComparison.conflicts.size() + tabComparison.wiringMismatches +
+                                         tabComparison.typeMismatches;
+                    if (problems > 0) tabLabel += " (" + std::to_string(problems) + ")";
+                }
+                if (ui.button(tabRect, tabLabel.c_str(), active ? ButtonStyle::Primary : ButtonStyle::Default,
+                              Icon::None, true, 9, true)) {
+                    app.gdsNetlistModalTab = i;
+                }
+                tabX += tabW + 8.0f;
+            }
+        }
 
         std::string filterLabels[4] = {
             "Ошибки " + std::to_string(ex.counts.errors),
@@ -895,12 +919,14 @@ static void drawNetlistModal(UI& ui) {
             const Rect button{filterX, issuePanel.y + 7.0f, filterW[i], 26.0f};
             const bool active = app.gdsIssueFilter == i;
             if (ui.button(button, filterLabels[i].c_str(),
-                          active ? ButtonStyle::Primary : ButtonStyle::Default, Icon::None, true, 9, true)) {
+                          active ? ButtonStyle::Primary : ButtonStyle::Default, Icon::None,
+                          app.gdsNetlistModalTab == 0, 9, true)) {
                 app.gdsIssueFilter = i;
                 app.gdsIssuePage = 0;
             }
             filterX += filterW[i] + 6.0f;
         }
+        if (app.gdsNetlistModalTab == 0) {
 
         std::vector<const netlist::Issue*> visible;
         for (const netlist::Issue& issue : ex.issues) {
@@ -1016,6 +1042,96 @@ static void drawNetlistModal(UI& ui) {
             if (ui.button(nextRect, "Вперёд", ButtonStyle::Default, Icon::ChevronRight,
                           page + 1 < pageCount, 9, true)) {
                 if (page + 1 < pageCount) app.gdsIssuePage = page + 1;
+            }
+        }
+        } else {
+            // SPICE comparison tab: binding state, conflicts, wiring mismatches.
+            const float listTop = issuePanel.y + 44.0f;
+            const float listBottom = issuePanel.bottom() - 38.0f;
+            if (!app.spiceLoaded) {
+                const Rect hint{issuePanel.x + 16.0f, listTop, issuePanel.w - 32.0f, 64.0f};
+                ui.panel(hint, th.panel3, 10.0f, th.lineSoft, 1.0f);
+                ui.text(hint.x + 14.0f, hint.y + 10.0f, "SPICE-нетлист не загружен", th.ink, 11, true);
+                ui.paragraph({hint.x + 14.0f, hint.y + 30.0f, hint.w - 28.0f, 32.0f},
+                             "Загрузите .sp/.cdl с транзисторами: имена M<id> привязываются автоматически, "
+                             "остальные устройства привязываются вручную на топологии.",
+                             th.muted, 9, false);
+                if (ui.button({hint.right() - 176.0f, hint.bottom() + 10.0f, 176.0f, 30.0f}, "Загрузить SPICE…",
+                              ButtonStyle::Primary, Icon::Upload, true, 9, true)) {
+                    const std::filesystem::path path = gdsio::pickSpiceFile();
+                    if (!path.empty()) app.loadSpiceForExtraction(path);
+                }
+            } else {
+                const spice::Comparison& cmp = app.spiceBinding.comparison();
+                char summaryBuffer[192];
+                std::snprintf(summaryBuffer, sizeof(summaryBuffer),
+                              "%s · устройств %d · привязано %d · имён цепей %d · конфликтов %d · "
+                              "расхождений проводки %d · типов %d",
+                              app.spiceSourceName.c_str(), (int)app.spiceNetlist.devices.size(), cmp.matched,
+                              cmp.adoptedNets, (int)cmp.conflicts.size(), cmp.wiringMismatches, cmp.typeMismatches);
+                ui.dl->PushClipRect(ImVec2(issuePanel.x + 14.0f, listTop),
+                                    ImVec2(issuePanel.right() - 14.0f, listTop + 20.0f), true);
+                ui.text(issuePanel.x + 14.0f, listTop, summaryBuffer, th.muted, 9, false);
+                ui.dl->PopClipRect();
+                const Rect autoRect{issuePanel.right() - 14.0f - 128.0f, listTop + 24.0f, 128.0f, 28.0f};
+                if (ui.button(autoRect, "Автоподбор", ButtonStyle::Default, Icon::Wand, true, 9, true)) {
+                    app.autoBindSpice();
+                }
+                char unboundBuffer[128];
+                std::snprintf(unboundBuffer, sizeof(unboundBuffer),
+                              "Без привязки: внешних %d · извлечённых %d", cmp.unboundExternal, cmp.unboundExtract);
+                ui.text(issuePanel.x + 14.0f, listTop + 30.0f, unboundBuffer, th.dim, 9, false);
+
+                struct Row {
+                    ImU32 color;
+                    std::string title;
+                    std::string detail;
+                };
+                std::vector<Row> rows;
+                for (const spice::NameConflict& conflict : cmp.conflicts) {
+                    std::string detail;
+                    for (size_t i = 0; i < conflict.names.size(); ++i) {
+                        if (i > 0) detail += " / ";
+                        detail += conflict.names[i];
+                    }
+                    rows.push_back({th.chipCoralFg,
+                                    conflict.netId > 0 ? "конфликт имени цепи " + conflict.extractionName
+                                                       : "одно имя у нескольких цепей",
+                                    detail});
+                }
+                for (const std::string& note : cmp.notes) {
+                    rows.push_back({th.chipAmberFg, "замечание", note});
+                }
+                if (!app.spiceNetlist.warnings.empty()) {
+                    rows.push_back({th.chipAmberFg, "предупреждения загрузки",
+                                    std::to_string(app.spiceNetlist.warnings.size()) + " карт пропущено (папка отчёта)"});
+                }
+                const float rowTop = listTop + 58.0f;
+                const float rowH = 44.0f;
+                const int maxRows = std::max(1, (int)((listBottom - 30.0f - rowTop) / rowH));
+                int drawn = 0;
+                for (const Row& row : rows) {
+                    if (drawn >= maxRows) break;
+                    const float rowY = rowTop + (float)drawn * rowH;
+                    ui.dl->AddCircleFilled(ImVec2(issuePanel.x + 22.0f, rowY + 12.0f), 3.0f, row.color);
+                    ui.dl->PushClipRect(ImVec2(issuePanel.x + 34.0f, rowY),
+                                        ImVec2(issuePanel.right() - 14.0f, rowY + 20.0f), true);
+                    ui.text(issuePanel.x + 34.0f, rowY + 2.0f, row.title.c_str(), th.ink, 9, true);
+                    ui.dl->PopClipRect();
+                    ui.dl->PushClipRect(ImVec2(issuePanel.x + 34.0f, rowY + 20.0f),
+                                        ImVec2(issuePanel.right() - 14.0f, rowY + rowH), true);
+                    ui.text(issuePanel.x + 34.0f, rowY + 22.0f, row.detail.c_str(), th.muted, 8, false);
+                    ui.dl->PopClipRect();
+                    ++drawn;
+                }
+                if (rows.empty()) {
+                    textMid(ui, issuePanel.x + issuePanel.w * 0.5f, rowTop + 24.0f,
+                            "Конфликтов и расхождений нет: привязка согласована.", th.muted, 10, false);
+                } else if ((int)rows.size() > drawn) {
+                    char moreBuffer[64];
+                    std::snprintf(moreBuffer, sizeof(moreBuffer), "и ещё %d записей", (int)rows.size() - drawn);
+                    ui.text(issuePanel.x + 14.0f, listBottom + 6.0f, moreBuffer, th.muted, 9, false);
+                }
             }
         }
     } else {
@@ -1199,8 +1315,14 @@ static void drawAgentsModal(UI& ui) {
             mx += tw + 5.0f;
         }
         if (!task->context.empty()) {
+            // Machine contexts (netlist references) show a compact hint; the
+            // full JSON stays in data/agent_queue.txt for the agent.
+            const bool machineContext = task->context.rfind("{\"schema\"", 0) == 0;
             ui.dl->PushClipRect(ImVec2(mx, item.y + 60.0f), ImVec2(item.right() - 100.0f, item.y + 80.0f), true);
-            textMid(ui, mx, item.y + 70.0f, task->context.c_str(), th.dim, 8, false);
+            textMid(ui, mx, item.y + 70.0f,
+                    machineContext ? "прикреплена ссылка на элемент нетлиста (JSON в очереди)"
+                                   : task->context.c_str(),
+                    th.dim, 8, false);
             ui.dl->PopClipRect();
         }
         if (!task->agent.empty() && task->agent != "—") {

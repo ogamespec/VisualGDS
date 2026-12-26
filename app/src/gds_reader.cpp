@@ -688,6 +688,23 @@ std::filesystem::path pickGdsFile() {
 #endif
 }
 
+std::filesystem::path pickSpiceFile() {
+#ifdef _WIN32
+    std::vector<wchar_t> buffer(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFilter = L"SPICE-нетлисты\0*.sp;*.spi;*.cdl;*.spice;*.SP\0Все файлы\0*.*\0";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = (DWORD)buffer.size();
+    dialog.lpstrTitle = L"Выберите SPICE-нетлист";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return {};
+    return std::filesystem::path(buffer.data());
+#else
+    return {};
+#endif
+}
+
 std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested) {
 #ifdef _WIN32
     std::vector<wchar_t> buffer(32768, L'\0');

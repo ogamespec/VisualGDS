@@ -928,6 +928,88 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     }
 
     extraction.counts.nets = (int)extraction.nets.size();
+
+    // Per-net raster runs for the topology overlay. The label maps are still
+    // alive here; channels are skipped (transistor bodies are drawn as device
+    // boxes, conductors are tinted). Past the pixel budget the capture is
+    // skipped entirely so memory stays bounded.
+    if (pixelCount <= options.maxGeometryPixels) {
+        std::vector<int> activeNetMap((size_t)activeCount + 1u, 0);
+        std::vector<int> polyNetMap((size_t)polyCount + 1u, 0);
+        std::vector<int> metalNetMap((size_t)metalCount + 1u, 0);
+        for (int a = 1; a <= activeCount; ++a) {
+            activeNetMap[(size_t)a] = rootToNet[(size_t)unionFind.find(activeNode((uint16_t)a))];
+        }
+        for (int p = 1; p <= polyCount; ++p) {
+            polyNetMap[(size_t)p] = rootToNet[(size_t)unionFind.find(polyNode((uint16_t)p))];
+        }
+        for (int m = 1; m <= metalCount; ++m) {
+            metalNetMap[(size_t)m] = rootToNet[(size_t)unionFind.find(metalNode((uint16_t)m))];
+        }
+        std::vector<int> viaNetMap(viaLabels.count() + 1u, 0);
+        for (int v = 1; v <= viaLabels.count(); ++v) {
+            const ViaInfo& info = viaInfo[(size_t)v];
+            int node = -1;
+            if (!info.metalLabels.empty()) node = metalNode(info.metalLabels.front());
+            else if (!info.polyLabels.empty()) node = polyNode(info.polyLabels.front());
+            else if (!info.activeLabels.empty()) node = activeNode(info.activeLabels.front());
+            if (node >= 0) viaNetMap[(size_t)v] = rootToNet[(size_t)unionFind.find(node)];
+        }
+        std::vector<std::vector<NetRun>> netRuns(extraction.nets.size() + 1u);
+        auto addPixel = [&](int netId, int y, int x) {
+            if (netId <= 0) return;
+            std::vector<NetRun>& runs = netRuns[(size_t)netId];
+            if (!runs.empty() && runs.back().y == y && runs.back().x1 + 1 == x) {
+                runs.back().x1 = x;
+            } else {
+                runs.push_back(NetRun{y, x, x});
+            }
+        };
+        for (int y = 0; y < grid.height; ++y) {
+            const size_t row = (size_t)y * (size_t)grid.width;
+            for (int x = 0; x < grid.width; ++x) {
+                const size_t index = row + (size_t)x;
+                const uint16_t a = activeLabels.labels[index];
+                if (a != 0) {
+                    addPixel(activeNetMap[a], y, x);
+                    continue;
+                }
+                const uint16_t p = polyLabels.labels[index];
+                if (p != 0) {
+                    addPixel(polyNetMap[p], y, x);
+                    continue;
+                }
+                const uint16_t m = metalLabels.labels[index];
+                if (m != 0) {
+                    addPixel(metalNetMap[m], y, x);
+                    continue;
+                }
+                const uint16_t v = viaLabels.labels[index];
+                if (v != 0) addPixel(viaNetMap[v], y, x);
+            }
+        }
+        for (size_t i = 0; i < extraction.nets.size(); ++i) {
+            Net& net = extraction.nets[i];
+            std::vector<NetRun>& runs = netRuns[i + 1u];
+            if (runs.empty()) continue;
+            BBox bbox;
+            bbox.x0 = runs.front().x0;
+            bbox.y0 = runs.front().y;
+            bbox.x1 = runs.front().x1;
+            bbox.y1 = runs.front().y;
+            for (const NetRun& run : runs) {
+                bbox.x0 = std::min(bbox.x0, (double)run.x0);
+                bbox.y0 = std::min(bbox.y0, (double)run.y);
+                bbox.x1 = std::max(bbox.x1, (double)run.x1);
+                bbox.y1 = std::max(bbox.y1, (double)run.y);
+            }
+            bbox.valid = true;
+            net.bboxPx = bbox;
+            net.runs = std::move(runs);
+        }
+        extraction.netGeometryCaptured = true;
+    }
+
     extraction.devices.reserve(tempDevices.size());
     int nextDeviceId = 1;
     int gateTieCount = 0;

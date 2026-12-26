@@ -3,6 +3,7 @@
 #include "gds_reader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -12,6 +13,14 @@
 #include <vector>
 
 namespace {
+
+bool equalsIgnoreCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
 
 float clampValue(float value, float low, float high) {
     return std::max(low, std::min(high, value));
@@ -406,6 +415,21 @@ void drawGdsCanvas(UI& ui, Rect body) {
     GdsCanvasView view = computeGdsView(app, *ui.res, layout, die, body);
     const double base = gdsFitScale(die, view);
 
+    if (app.gdsNetlistFocusPending) {
+        app.gdsNetlistFocusPending = false;
+        if (app.gdsIssuesMatchProject) {
+            App::GdsView& state = app.gdsView[layout];
+            const double bboxW = std::max(1.0, (app.gdsFocusRectUm[2] - app.gdsFocusRectUm[0]) * 1000.0);
+            const double bboxH = std::max(1.0, (app.gdsFocusRectUm[3] - app.gdsFocusRectUm[1]) * 1000.0);
+            const double target = (double)std::min(body.w, body.h) * 0.42;
+            state.zoom = std::clamp(target / (std::max(bboxW, bboxH) / die.nmPerPreviewPx * base), 1.0,
+                                    gdsMaxZoom(*ui.res, die, base));
+            state.centerX = ((app.gdsFocusRectUm[0] + app.gdsFocusRectUm[2]) * 500.0 - die.originX) / die.widthNm;
+            state.centerY = (die.topY - (app.gdsFocusRectUm[1] + app.gdsFocusRectUm[3]) * 500.0) / die.heightNm;
+        }
+        view = computeGdsView(app, *ui.res, layout, die, body);
+    }
+
     if (app.gdsIssueFocusPending) {
         app.gdsIssueFocusPending = false;
         if (app.gdsIssuesMatchProject && app.gdsSelectedIssue >= 0 &&
@@ -504,6 +528,20 @@ void drawGdsCanvas(UI& ui, Rect body) {
     if (ui.res->gdsViewportPlacement(job.view, view.x0, view.y0, pmin, pmax)) {
         ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->gdsViewportTexture, pmin, pmax, ImVec2(0.0f, 0.0f),
                         ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, 255));
+    }
+    // The selected net tints its conductor pixels over the layout.
+    if (app.gdsShowNetHighlight && app.gdsIssuesMatchProject && app.gdsSelectedNet > 0 &&
+        ui.res->updateNetHighlight(app) && app.gdsExtraction.nmPerPixel > 0.0) {
+        const double nmpp = app.gdsExtraction.nmPerPixel;
+        const double x0 = app.gdsExtraction.originXnm;
+        const double x1 = x0 + (double)app.netHighlightMaskWidth * nmpp;
+        const double yTop = app.gdsExtraction.originYnm;
+        const double yBottom = yTop - (double)app.netHighlightMaskHeight * nmpp;
+        const ImVec2 ta(view.screenX(x0), view.screenY(yTop));
+        const ImVec2 tb(view.screenX(x1), view.screenY(yBottom));
+        const ImU32 tint = th.light ? IM_COL32(0x0E, 0x7D, 0xA8, 88) : IM_COL32(0x40, 0xE0, 0xFF, 92);
+        ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->netHighlightTexture, ta, tb, ImVec2(0.0f, 0.0f),
+                        ImVec2(1.0f, 1.0f), tint);
     }
     if (job.order.empty()) {
         textMid(ui, body.x + body.w * 0.5f, body.y + body.h * 0.5f,
@@ -645,6 +683,180 @@ void drawGdsCanvas(UI& ui, Rect body) {
         }
     }
 
+    // Netlist elements on the canvas: device boxes with names (LOD-gated),
+    // hover, click selection and outlines of the selected net's devices.
+    if (app.gdsShowDeviceOverlay && app.gdsExtractionDone && app.gdsIssuesMatchProject &&
+        app.project.previewNmPerPixel > 0.0) {
+        const auto screenFromGds = [&](double xUm, double yUm) -> ImVec2 {
+            return ImVec2(view.screenX(xUm * 1000.0), view.screenY(yUm * 1000.0));
+        };
+        const double pxPerUm = 1000.0 / view.nmPerPixel;
+        const ImU32 nmosColor = th.light ? hexColor(0x0B5E86) : hexColor(0x5FC7FF);
+        const ImU32 pmosColor = th.light ? hexColor(0x8E2F66) : hexColor(0xFF7FC4);
+        const ImU32 netOutline = th.light ? hexColor(0x0E7DA8) : hexColor(0x40E0FF);
+        const ImU32 contrast = th.light ? hexColor(0x18212E, 235) : hexColor(0xFFFFFF, 235);
+        constexpr float kBoxMinPx = 3.0f;
+        constexpr float kLabelMinPx = 20.0f;
+        constexpr int kMaxDrawn = 8000;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const bool canvasClick = !ui.blockInput && overBody && !overHud &&
+                                 ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        int hoverDevice = -1;
+        float hoverArea = 3.4e38f;
+        int drawn = 0;
+        ui.dl->PushClipRect(body.min(), body.max(), true);
+        for (const netlist::Device& device : app.gdsExtraction.devices) {
+            if (!device.bboxUm.valid) continue;
+            const ImVec2 a = screenFromGds(device.bboxUm.x0, device.bboxUm.y1);
+            const ImVec2 b = screenFromGds(device.bboxUm.x1, device.bboxUm.y0);
+            const float left = std::min(a.x, b.x);
+            const float right = std::max(a.x, b.x);
+            const float top = std::min(a.y, b.y);
+            const float bottom = std::max(a.y, b.y);
+            if (right < body.x || left > body.right() || bottom < body.y || top > body.bottom()) continue;
+            const bool selected = device.id == app.gdsSelectedDevice;
+            const bool netMember = app.gdsSelectedNet > 0 &&
+                (device.gate == app.gdsSelectedNet || device.source == app.gdsSelectedNet ||
+                 device.drain == app.gdsSelectedNet);
+            const float widthPx = (float)((device.bboxUm.x1 - device.bboxUm.x0) * pxPerUm);
+            const float heightPx = (float)((device.bboxUm.y1 - device.bboxUm.y0) * pxPerUm);
+            const bool hovered = overBody && !overHud && mouse.x >= left - 4.0f && mouse.x <= right + 4.0f &&
+                                 mouse.y >= top - 4.0f && mouse.y <= bottom + 4.0f;
+            if (hovered) {
+                const float area = std::max(widthPx, 1.0f) * std::max(heightPx, 1.0f);
+                if (area < hoverArea) {
+                    hoverArea = area;
+                    hoverDevice = device.id;
+                }
+            }
+            if (widthPx < kBoxMinPx && heightPx < kBoxMinPx && !selected && !hovered && !netMember) continue;
+            if (++drawn > kMaxDrawn) break;
+            const ImU32 color = selected ? th.accent : (device.type == "pmos" ? pmosColor : nmosColor);
+            const float boxLeft = (left + right) * 0.5f - std::max(widthPx, kBoxMinPx) * 0.5f;
+            const float boxTop = (top + bottom) * 0.5f - std::max(heightPx, kBoxMinPx) * 0.5f;
+            const float boxRight = boxLeft + std::max(widthPx, kBoxMinPx);
+            const float boxBottom = boxTop + std::max(heightPx, kBoxMinPx);
+            if (netMember && !selected) {
+                ui.dl->AddRect(ImVec2(boxLeft, boxTop), ImVec2(boxRight, boxBottom),
+                               withAlpha(netOutline, 0.85f), 1.5f, 0, 1.6f);
+            }
+            if (selected) {
+                const Rect glowOuter{boxLeft - 8.0f, boxTop - 8.0f, boxRight - boxLeft + 16.0f,
+                                     boxBottom - boxTop + 16.0f};
+                ui.dl->AddRect(ImVec2(glowOuter.x, glowOuter.y), ImVec2(glowOuter.right(), glowOuter.bottom()),
+                               withAlpha(color, 0.18f), 7.0f, 0, 5.0f);
+                ui.dl->AddRectFilled(ImVec2(boxLeft, boxTop), ImVec2(boxRight, boxBottom),
+                                     withAlpha(color, 0.22f), 3.0f);
+                const float ext = 7.0f;
+                const float corner = 12.0f;
+                ui.dl->AddLine(ImVec2(boxLeft - ext, boxTop - ext), ImVec2(boxLeft - ext + corner, boxTop - ext),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxLeft - ext, boxTop - ext), ImVec2(boxLeft - ext, boxTop - ext + corner),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxRight + ext, boxTop - ext), ImVec2(boxRight + ext - corner, boxTop - ext),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxRight + ext, boxTop - ext), ImVec2(boxRight + ext, boxTop - ext + corner),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxLeft - ext, boxBottom + ext), ImVec2(boxLeft - ext + corner, boxBottom + ext),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxLeft - ext, boxBottom + ext), ImVec2(boxLeft - ext, boxBottom + ext - corner),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxRight + ext, boxBottom + ext), ImVec2(boxRight + ext - corner, boxBottom + ext),
+                               contrast, 2.6f);
+                ui.dl->AddLine(ImVec2(boxRight + ext, boxBottom + ext), ImVec2(boxRight + ext, boxBottom + ext - corner),
+                               contrast, 2.6f);
+                ui.dl->AddRect(ImVec2(boxLeft, boxTop), ImVec2(boxRight, boxBottom), contrast, 3.0f, 0, 2.6f);
+            } else {
+                ui.dl->AddRectFilled(ImVec2(boxLeft, boxTop), ImVec2(boxRight, boxBottom),
+                                     withAlpha(color, hovered ? 0.30f : 0.12f), 1.5f);
+                ui.dl->AddRect(ImVec2(boxLeft, boxTop), ImVec2(boxRight, boxBottom),
+                               withAlpha(color, hovered ? 1.0f : 0.75f), 1.5f, 0, hovered ? 2.2f : 1.3f);
+            }
+            const bool showLabel = (app.gdsShowDeviceLabels || hovered || selected) &&
+                                   (selected || hovered || (widthPx >= kLabelMinPx && heightPx >= kLabelMinPx));
+            if (showLabel) {
+                const std::string labelText = app.netlistDeviceLabel(device.id);
+                const float tagH = 18.0f;
+                const float tagW = ui.measure(labelText.c_str(), 8, true).x + 14.0f;
+                float tagX = (boxLeft + boxRight) * 0.5f - tagW * 0.5f;
+                float tagY = boxTop - tagH - 4.0f;
+                if (tagY < body.y + 2.0f) tagY = boxBottom + 4.0f;
+                tagX = clampValue(tagX, body.x + 2.0f, body.right() - tagW - 2.0f);
+                tagY = clampValue(tagY, body.y + 2.0f, body.bottom() - tagH - 2.0f);
+                ui.dl->AddRectFilled(ImVec2(tagX, tagY), ImVec2(tagX + tagW, tagY + tagH),
+                                     withAlpha(th.panel2, 0.92f), 5.0f);
+                ui.dl->AddRect(ImVec2(tagX, tagY), ImVec2(tagX + tagW, tagY + tagH),
+                               withAlpha(color, 0.9f), 5.0f, 0, 1.0f);
+                ui.text(tagX + 7.0f, tagY + 3.0f, labelText.c_str(), contrast, 8, true);
+            }
+        }
+        if (canvasClick) {
+            if (hoverDevice > 0) {
+                app.selectNetlistDeviceExclusive(hoverDevice, false);
+            } else {
+                // No device under the cursor: select the net owning the
+                // clicked pixel (metal/poly/diffusion/via of the extraction).
+                int pickedNet = -1;
+                if (app.netPickReady() && app.gdsExtraction.nmPerPixel > 0.0) {
+                    const double nmX = view.leftNm + ((double)mouse.x - (double)view.x0) * view.nmPerPixel;
+                    const double nmY = view.topNm - ((double)mouse.y - (double)view.y0) * view.nmPerPixel;
+                    const int px = (int)std::floor((nmX - app.gdsExtraction.originXnm) / app.gdsExtraction.nmPerPixel);
+                    const int py = (int)std::floor((app.gdsExtraction.originYnm - nmY) / app.gdsExtraction.nmPerPixel);
+                    pickedNet = app.netPickAt(px, py);
+                }
+                if (pickedNet > 0) {
+                    app.selectNetlistNetExclusive(pickedNet, false);
+                } else {
+                    app.clearNetlistSelection();
+                }
+            }
+        }
+        if (hoverDevice > 0 && !ui.blockInput) {
+            const netlist::Device& device = app.gdsExtraction.devices[(size_t)hoverDevice - 1u];
+            char tipBuffer[192];
+            std::snprintf(tipBuffer, sizeof(tipBuffer), "%s · %s · G %s · S %s · D %s",
+                          app.netlistDeviceLabel(hoverDevice).c_str(), device.type.c_str(),
+                          app.netlistNetLabel(device.gate).c_str(), app.netlistNetLabel(device.source).c_str(),
+                          app.netlistNetLabel(device.drain).c_str());
+            const float tipH = 22.0f;
+            const float tipW = ui.measure(tipBuffer, 8, true).x + 16.0f;
+            float tipX = mouse.x + 14.0f;
+            float tipY = mouse.y + 16.0f;
+            tipX = clampValue(tipX, body.x + 4.0f, body.right() - tipW - 4.0f);
+            tipY = clampValue(tipY, body.y + 4.0f, body.bottom() - tipH - 4.0f);
+            ui.dl->AddRectFilled(ImVec2(tipX, tipY), ImVec2(tipX + tipW, tipY + tipH),
+                                 withAlpha(th.panel2, 0.95f), 6.0f);
+            ui.dl->AddRect(ImVec2(tipX, tipY), ImVec2(tipX + tipW, tipY + tipH), th.lineSoft, 6.0f, 0, 1.0f);
+            ui.text(tipX + 8.0f, tipY + 5.0f, tipBuffer, contrast, 8, true);
+        } else if (!ui.blockInput && overBody && !overHud && app.netPickReady() &&
+                   app.gdsExtraction.nmPerPixel > 0.0) {
+            // Net name under the cursor when no device is hovered.
+            const double nmX = view.leftNm + ((double)mouse.x - (double)view.x0) * view.nmPerPixel;
+            const double nmY = view.topNm - ((double)mouse.y - (double)view.y0) * view.nmPerPixel;
+            const int px = (int)std::floor((nmX - app.gdsExtraction.originXnm) / app.gdsExtraction.nmPerPixel);
+            const int py = (int)std::floor((app.gdsExtraction.originYnm - nmY) / app.gdsExtraction.nmPerPixel);
+            const int pickedNet = app.netPickAt(px, py);
+            if (pickedNet > 0 && pickedNet <= (int)app.gdsExtraction.nets.size()) {
+                const std::string& extractionName = app.gdsExtraction.nets[(size_t)pickedNet - 1u].name;
+                const std::string display = app.netlistNetLabel(pickedNet);
+                std::string tip = "Цепь " + display;
+                if (!equalsIgnoreCase(extractionName, display)) {
+                    tip += " (извл. " + extractionName + ")";
+                }
+                const float tipH = 22.0f;
+                const float tipW = ui.measure(tip.c_str(), 8, true).x + 16.0f;
+                float tipX = clampValue(mouse.x + 14.0f, body.x + 4.0f, body.right() - tipW - 4.0f);
+                float tipY = clampValue(mouse.y + 16.0f, body.y + 4.0f, body.bottom() - tipH - 4.0f);
+                ui.dl->AddRectFilled(ImVec2(tipX, tipY), ImVec2(tipX + tipW, tipY + tipH),
+                                     withAlpha(th.panel2, 0.95f), 6.0f);
+                ui.dl->AddRect(ImVec2(tipX, tipY), ImVec2(tipX + tipW, tipY + tipH),
+                               withAlpha(netOutline, 0.9f), 6.0f, 0, 1.0f);
+                ui.text(tipX + 8.0f, tipY + 5.0f, tip.c_str(), contrast, 8, true);
+            }
+        }
+        ui.dl->PopClipRect();
+    }
+
     ui.panel(infoRect, withAlpha(th.panel2, 0.92f), 8.0f, th.line, 1.0f);
     ui.textAligned(infoRect, infoText.c_str(), th.ink2, 9, true, 0.5f, 0.5f);
 
@@ -684,6 +896,294 @@ void drawGdsInfoRow(UI& ui, float& y, float x, float right, const char* label, c
     ui.text(x + 98.0f, y, value.c_str(), valueColor, 10, false);
     ui.dl->PopClipRect();
     y += 20.0f;
+}
+
+// The netlist sidebar block: overlay toggles, element search, the selected
+// element card with SPICE binding and the agent task. Returns the y where the
+// next sidebar block should start.
+float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
+    App& app = *ui.app;
+    const Theme& th = *ui.th;
+    const netlist::Extraction& ex = app.gdsExtraction;
+    const float x0 = 14.0f;
+    const float x1 = sidebarW - 14.0f;
+    static bool open = true;
+    static char searchBuffer[64] = "";
+    static char bindBuffer[64] = "";
+    static int searchIndex = -1;
+
+    float y = startY;
+    ui.icon(Icon::Cpu, {16.0f, y + 2.0f, 15.0f, 15.0f}, th.chipBlueFg, 1.5f);
+    ui.text(38.0f, y, "Нетлист", th.ink, 13, true);
+    const char* countLabel = nullptr;
+    char countBuffer[48];
+    {
+        std::snprintf(countBuffer, sizeof(countBuffer), "%d транз. · %d цепей", ex.counts.transistors, ex.counts.nets);
+        countLabel = countBuffer;
+    }
+    const Rect chevron{x1 - 28.0f, y + 1.0f, 28.0f, 24.0f};
+    if (ui.button(chevron, "", ButtonStyle::Default, open ? Icon::ChevronDown : Icon::ChevronRight, true, 10, true)) {
+        open = !open;
+    }
+    if (countLabel) textRightMid(ui, chevron.x - 6.0f, y + 10.0f, countLabel, th.dim, 9, false);
+    y += 27.0f;
+    if (!open) return y + 6.0f;
+
+    // Overlay toggles.
+    const char* toggleLabels[3] = {"устройства", "подписи", "цепь"};
+    bool* toggleValues[3] = {&app.gdsShowDeviceOverlay, &app.gdsShowDeviceLabels, &app.gdsShowNetHighlight};
+    float toggleX = x0;
+    for (int i = 0; i < 3; ++i) {
+        const Rect box{toggleX, y + 4.0f, 15.0f, 15.0f};
+        if (ui.checkbox(box, *toggleValues[i], th.accent, th.line, th.panel3, true)) {
+            *toggleValues[i] = !*toggleValues[i];
+        }
+        ui.text(box.right() + 6.0f, y + 5.0f, toggleLabels[i], th.muted, 9, false);
+        toggleX = box.right() + 6.0f + ui.measure(toggleLabels[i], 9, false).x + 18.0f;
+    }
+    y += 28.0f;
+
+    // Search over devices and nets with prev/next navigation.
+    const float navH = 26.0f;
+    const Rect searchRect{x0, y, x1 - x0 - 76.0f, navH};
+    ui.panel(searchRect, th.panel2, 8.0f, th.lineSoft, 1.0f);
+    {
+        ImGui::PushID("netlistSearch");
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 5.0f));
+        ImGui::SetCursorScreenPos(ImVec2(searchRect.x + 2.0f, searchRect.y + 1.0f));
+        const bool searchEnter = ImGui::InputText("##netlistSearch", searchBuffer, sizeof(searchBuffer),
+                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(3);
+        ImGui::PopID();
+        if (searchEnter) {
+            const std::vector<NetlistSearchResult> enterHits = app.netlistSearch(searchBuffer);
+            if (!enterHits.empty()) searchIndex = 0;
+        }
+    }
+    if (app.gdsNetlistSearch != searchBuffer) {
+        app.gdsNetlistSearch = searchBuffer;
+        searchIndex = -1;
+    }
+    const std::vector<NetlistSearchResult> hits = app.netlistSearch(app.gdsNetlistSearch);
+    const Rect prevRect{x1 - 70.0f, y, 30.0f, navH};
+    const Rect nextRect{x1 - 36.0f, y, 30.0f, navH};
+    if (ui.button(prevRect, "", ButtonStyle::Default, Icon::ChevronLeft, !hits.empty(), 10, true)) {
+        searchIndex = searchIndex <= 0 ? (int)hits.size() - 1 : searchIndex - 1;
+    }
+    if (ui.button(nextRect, "", ButtonStyle::Default, Icon::ChevronRight, !hits.empty(), 10, true)) {
+        searchIndex = searchIndex + 1 >= (int)hits.size() ? 0 : searchIndex + 1;
+    }
+    if (!hits.empty() && searchIndex >= 0 && searchIndex < (int)hits.size()) {
+        const NetlistSearchResult& hit = hits[(size_t)searchIndex];
+        if (hit.isNet) app.selectNetlistNetExclusive(hit.id, true);
+        else app.selectNetlistDeviceExclusive(hit.id, true);
+    }
+    char hitsBuffer[48] = "—";
+    if (!app.gdsNetlistSearch.empty()) {
+        std::snprintf(hitsBuffer, sizeof(hitsBuffer), hits.empty() ? "нет" : "%d", (int)hits.size());
+    }
+    textMid(ui, x0 + (x1 - x0 - 76.0f) * 0.5f, y + navH * 0.5f - 8.0f,
+            app.gdsNetlistSearch.empty() ? "поиск M123, GND…" : hitsBuffer, th.dim, 8, false);
+    y += navH + 10.0f;
+
+    // Selected element card.
+    const bool hasDevice = app.gdsSelectedDevice > 0 &&
+                           app.gdsSelectedDevice <= (int)ex.devices.size();
+    const bool hasNet = app.gdsSelectedNet > 0 && app.gdsSelectedNet <= (int)ex.nets.size();
+    const bool hasIssue = app.gdsSelectedIssue >= 0 &&
+                          app.gdsSelectedIssue < (int)ex.issues.size() &&
+                          !hasDevice && !hasNet;
+    if (hasDevice || hasNet) {
+        const bool spiceBound = app.spiceLoaded && hasDevice &&
+                                app.spiceBinding.externalForDevice(app.gdsSelectedDevice) >= 0;
+        (void)spiceBound;
+        const float cardH = hasDevice ? (app.spiceLoaded ? 218.0f : 170.0f) : 104.0f;
+        const Rect card{x0, y, x1 - x0, cardH};
+        ui.panel(card, th.panel2, 9.0f, th.lineSoft, 1.0f);
+        float cy = card.y + 10.0f;
+        if (hasDevice) {
+            const netlist::Device& device = ex.devices[(size_t)app.gdsSelectedDevice - 1u];
+            const std::string label = app.netlistDeviceLabel(device.id);
+            ui.text(card.x + 12.0f, cy, label.c_str(), th.ink, 11, true);
+            const Rect typeChip{card.right() - 66.0f, cy - 2.0f, 54.0f, 20.0f};
+            ui.chipCentered(typeChip, device.type.c_str(),
+                            device.type == "pmos" ? th.chipCoralBg : th.chipBlueBg,
+                            device.type == "pmos" ? th.chipCoralFg : th.chipBlueFg, th.lineSoft, 8);
+            cy += 24.0f;
+            struct PinRow {
+                const char* name;
+                int netId;
+            };
+            const PinRow pins[3] = {{"затвор", device.gate}, {"исток", device.source}, {"сток", device.drain}};
+            for (const PinRow& pin : pins) {
+                ui.text(card.x + 12.0f, cy + 3.0f, pin.name, th.dim, 9, false);
+                const std::string netText = app.netlistNetLabel(pin.netId);
+                const float chipW = std::min(190.0f, ui.measure(netText.c_str(), 9, true).x + 20.0f);
+                const Rect chip{card.x + 64.0f, cy, chipW, 22.0f};
+                const bool active = pin.netId > 0 && pin.netId == app.gdsSelectedNet;
+                if (ui.button(chip, netText.c_str(), active ? ButtonStyle::Primary : ButtonStyle::Default,
+                              Icon::None, pin.netId > 0, 9, true)) {
+                    app.selectNetlistNet(pin.netId, false);
+                }
+                cy += 25.0f;
+            }
+            char bboxBuffer[128] = "";
+            if (device.bboxUm.valid) {
+                std::snprintf(bboxBuffer, sizeof(bboxBuffer), "bbox %.2f..%.2f × %.2f..%.2f мкм",
+                              device.bboxUm.x0, device.bboxUm.x1, device.bboxUm.y0, device.bboxUm.y1);
+            }
+            ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 16.0f), true);
+            ui.text(card.x + 12.0f, cy, bboxBuffer, th.dim, 8, false);
+            ui.dl->PopClipRect();
+            cy += 20.0f;
+            const float buttonW = (card.w - 24.0f - (app.spiceLoaded ? 8.0f : 0.0f)) / (app.spiceLoaded ? 3.0f : 2.0f);
+            const Rect showButton{card.x + 12.0f, cy, buttonW, 26.0f};
+            if (ui.button(showButton, "Показать", ButtonStyle::Default, Icon::Target, true, 9, true)) {
+                app.selectNetlistDevice(device.id, true);
+            }
+            float buttonX = showButton.right() + 8.0f;
+            if (app.spiceLoaded) {
+                const Rect copyButton{buttonX, cy, buttonW, 26.0f};
+                if (ui.button(copyButton, "Копировать", ButtonStyle::Default, Icon::Copy, true, 9, true)) {
+                    ImGui::SetClipboardText(app.netlistElementContextJson().c_str());
+                }
+                buttonX = copyButton.right() + 8.0f;
+            }
+            const Rect agentButton{buttonX, cy, buttonW, 26.0f};
+            if (ui.button(agentButton, "Агенту", ButtonStyle::Default, Icon::Bot, true, 9, true)) {
+                app.addNetlistAgentTask();
+            }
+            cy += 32.0f;
+            if (app.spiceLoaded) {
+                const float fieldW = card.w - 24.0f - 118.0f;
+                const Rect bindRect{card.x + 12.0f, cy, fieldW, 26.0f};
+                ui.panel(bindRect, th.panel3, 7.0f, th.lineSoft, 1.0f);
+                ImGui::PushID("spiceBind");
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
+                ImGui::SetCursorScreenPos(ImVec2(bindRect.x + 2.0f, bindRect.y + 1.0f));
+                ImGui::InputText("##bind", bindBuffer, sizeof(bindBuffer));
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(3);
+                ImGui::PopID();
+                if (app.spiceBindInput != bindBuffer) app.spiceBindInput = bindBuffer;
+                const Rect applyRect{bindRect.right() + 8.0f, cy, 52.0f, 26.0f};
+                if (ui.button(applyRect, "OK", ButtonStyle::Default, Icon::Check, bindBuffer[0] != '\0', 9, true)) {
+                    if (!app.bindSpiceDevice(app.gdsSelectedDevice, app.spiceBindInput)) {
+                        app.showToast("Устройство не найдено в SPICE");
+                    }
+                }
+                const Rect clearRect{applyRect.right() + 6.0f, cy, 52.0f, 26.0f};
+                if (ui.button(clearRect, "Снять", ButtonStyle::Default, Icon::X, spiceBound, 9, true)) {
+                    app.unbindSpiceDevice(app.gdsSelectedDevice);
+                }
+                cy += 32.0f;
+            }
+        } else {
+            const netlist::Net& net = ex.nets[(size_t)app.gdsSelectedNet - 1u];
+            const std::string label = app.netlistNetLabel(net.id);
+            std::string title = "Цепь " + label;
+            if (app.spiceLoaded && !app.spiceBinding.netName(net.id).empty() &&
+                !equalsIgnoreCase(app.spiceBinding.netName(net.id), net.name)) {
+                title += " (извл. " + net.name + ")";
+            }
+            ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 18.0f), true);
+            ui.text(card.x + 12.0f, cy, title.c_str(), th.ink, 11, true);
+            ui.dl->PopClipRect();
+            cy += 24.0f;
+            char statsBuffer[96];
+            std::snprintf(statsBuffer, sizeof(statsBuffer), "%d терминалов · %d затворов · %d tap%s",
+                          net.terminalCount, net.gateCount, net.tapCount,
+                          net.runs.empty() ? "" : " · геометрия есть");
+            ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 16.0f), true);
+            ui.text(card.x + 12.0f, cy, statsBuffer, th.muted, 9, false);
+            ui.dl->PopClipRect();
+            cy += 24.0f;
+            const float buttonW = (card.w - 24.0f - 8.0f) / 2.0f;
+            const Rect showButton{card.x + 12.0f, cy, buttonW, 26.0f};
+            if (ui.button(showButton, "Показать", ButtonStyle::Default, Icon::Target, true, 9, true)) {
+                app.selectNetlistNet(net.id, true);
+            }
+            const Rect agentButton{showButton.right() + 8.0f, cy, buttonW, 26.0f};
+            if (ui.button(agentButton, "Агенту", ButtonStyle::Default, Icon::Bot, true, 9, true)) {
+                app.addNetlistAgentTask();
+            }
+        }
+        y = card.bottom() + 10.0f;
+    } else if (hasIssue) {
+        const netlist::Issue& issue = ex.issues[(size_t)app.gdsSelectedIssue];
+        const Rect card{x0, y, x1 - x0, 96.0f};
+        ui.panel(card, th.panel2, 9.0f, th.lineSoft, 1.0f);
+        ui.dl->PushClipRect(ImVec2(card.x + 12.0f, card.y + 8.0f), ImVec2(card.right() - 12.0f, card.y + 26.0f), true);
+        ui.text(card.x + 12.0f, card.y + 10.0f, issueCategoryRu(issue.category).c_str(), th.ink, 10, true);
+        ui.dl->PopClipRect();
+        ui.dl->PushClipRect(ImVec2(card.x + 12.0f, card.y + 30.0f), ImVec2(card.right() - 12.0f, card.y + 62.0f), true);
+        ui.paragraph({card.x + 12.0f, card.y + 32.0f, card.w - 24.0f, 30.0f}, issue.message.c_str(), th.muted, 8, false);
+        ui.dl->PopClipRect();
+        const float buttonW = (card.w - 24.0f - 8.0f) / 2.0f;
+        const Rect showButton{card.x + 12.0f, card.bottom() - 32.0f, buttonW, 26.0f};
+        if (ui.button(showButton, "Показать", ButtonStyle::Default, Icon::Target, issue.gdsUm.valid, 9, true)) {
+            app.requestNetlistFocus(issue.gdsUm.x0, issue.gdsUm.y0, issue.gdsUm.x1, issue.gdsUm.y1);
+        }
+        const Rect agentButton{showButton.right() + 8.0f, card.bottom() - 32.0f, buttonW, 26.0f};
+        if (ui.button(agentButton, "Агенту", ButtonStyle::Default, Icon::Bot, true, 9, true)) {
+            app.addNetlistAgentTask();
+        }
+        y = card.bottom() + 10.0f;
+    } else {
+        ui.dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + 34.0f), true);
+        ui.paragraph({x0, y, x1 - x0, 34.0f},
+                     "Кликните транзистор или металл цепи на топологии, или найдите элемент по имени (Enter — первый результат).",
+                     th.dim, 9, false);
+        ui.dl->PopClipRect();
+        y += 40.0f;
+    }
+
+    // SPICE import and comparison summary.
+    const float halfW = (x1 - x0 - 8.0f) / 2.0f;
+    const Rect loadRect{x0, y, halfW, 28.0f};
+    if (ui.button(loadRect, "Загрузить SPICE…", ButtonStyle::Default, Icon::Upload, true, 9, true)) {
+        const std::filesystem::path path = gdsio::pickSpiceFile();
+        if (!path.empty()) {
+            std::string error;
+            if (!app.loadSpiceForExtraction(path)) {
+                app.showToast(app.spiceError.empty() ? "SPICE не загружен" : app.spiceError);
+            } else {
+                app.showToast("SPICE загружен: " + app.spiceSourceName);
+            }
+        }
+    }
+    const Rect autoRect{loadRect.right() + 8.0f, y, halfW, 28.0f};
+    if (ui.button(autoRect, "Автоподбор", ButtonStyle::Default, Icon::Wand, app.spiceLoaded, 9, true)) {
+        app.autoBindSpice();
+        app.showToast("Автопривязка по именам M<id> выполнена");
+    }
+    y += 34.0f;
+    if (!app.spiceError.empty()) {
+        ui.dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + 30.0f), true);
+        ui.paragraph({x0, y, x1 - x0, 30.0f}, app.spiceError.c_str(), th.chipAmberFg, 8, false);
+        ui.dl->PopClipRect();
+        y += 34.0f;
+    } else if (app.spiceLoaded) {
+        const spice::Comparison& comparison = app.spiceBinding.comparison();
+        char summaryBuffer[160];
+        std::snprintf(summaryBuffer, sizeof(summaryBuffer), "%s: привязано %d/%d · имён %d · конфликтов %d · расхождений %d",
+                      app.spiceSourceName.c_str(), comparison.matched, (int)app.spiceNetlist.devices.size(),
+                      comparison.adoptedNets, (int)comparison.conflicts.size(), comparison.wiringMismatches);
+        ui.dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + 30.0f), true);
+        ui.paragraph({x0, y, x1 - x0, 30.0f}, summaryBuffer,
+                     (comparison.conflicts.empty() && comparison.wiringMismatches == 0) ? th.dim : th.chipAmberFg, 8,
+                     false);
+        ui.dl->PopClipRect();
+        y += 34.0f;
+    }
+    return y;
 }
 
 void drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
@@ -996,7 +1496,8 @@ void drawGdsSimulation(UI& ui) {
         drawGdsInfoRow(ui, y, infoX, infoRight, "Прочие слои", ignored, th.chipAmberFg);
     }
     if (app.gdsExtractionDone && app.gdsIssuesMatchProject) {
-        drawGdsIssuesPanel(ui, sidebarW, y + 14.0f);
+        const float netlistEnd = drawGdsNetlistPanel(ui, sidebarW, y + 14.0f);
+        drawGdsIssuesPanel(ui, sidebarW, netlistEnd + 14.0f);
     }
 
     const float mainX = sidebarW + 14.0f;
@@ -1121,7 +1622,8 @@ void drawGdsViewer(UI& ui) {
     }
 
     if (app.gdsExtractionDone && app.gdsIssuesMatchProject) {
-        drawGdsIssuesPanel(ui, sidebarW, y + 14.0f);
+        const float netlistEnd = drawGdsNetlistPanel(ui, sidebarW, y + 14.0f);
+        drawGdsIssuesPanel(ui, sidebarW, netlistEnd + 14.0f);
     } else {
         const float noteY = std::min(y + 14.0f, H - 110.0f);
         const Rect note{14.0f, noteY, sidebarW - 28.0f, 76.0f};

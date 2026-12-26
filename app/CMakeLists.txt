@@ -58,6 +58,7 @@ add_executable(VisualGDS
   src/netlist_sim.cpp
   src/pixel_raster.cpp
   src/polygon_raster.cpp
+  src/spice_netlist.cpp
   src/ui_project.cpp
 )
 target_include_directories(VisualGDS PRIVATE src)
@@ -86,6 +87,7 @@ add_executable(VisualGDSCoreTest
   src/netlist_sim.cpp
   src/pixel_raster.cpp
   src/polygon_raster.cpp
+  src/spice_netlist.cpp
 )
 target_include_directories(VisualGDSCoreTest PRIVATE src)
 target_link_libraries(VisualGDSCoreTest PRIVATE clipper2 SDL3::SDL3 comdlg32)

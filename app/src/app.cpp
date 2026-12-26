@@ -665,6 +665,324 @@ void App::addAgentNote() {
     showToast("Заметка добавлена в очередь агентов");
 }
 
+// ---- Netlist overlay on the GDS canvas ------------------------------------
+
+namespace {
+
+std::string escapeJsonString(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    char buffer[8];
+    for (char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if ((unsigned char)c < 0x20) {
+                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", (unsigned char)c);
+                    out += buffer;
+                } else {
+                    out.push_back(c);
+                }
+        }
+    }
+    return out;
+}
+
+std::string jsonNumber(double value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.4g", value);
+    return buffer;
+}
+
+} // namespace
+
+bool App::loadSpiceForExtraction(const std::filesystem::path& path) {
+    spiceError.clear();
+    spiceLoaded = false;
+    spiceSourceName.clear();
+    spiceBindInput.clear();
+    spiceNetlist = spice::Netlist{};
+    spiceBinding = spice::Binding{};
+    if (!gdsExtractionDone || gdsExtraction.devices.empty()) {
+        spiceError = "Сначала извлеките нетлист из GDS.";
+        return false;
+    }
+    std::string error;
+    if (!spiceNetlist.load(path, error)) {
+        spiceError = error;
+        return false;
+    }
+    spiceBinding.reset(gdsExtraction, spiceNetlist);
+    spiceBinding.autoBindById();
+    spiceLoaded = true;
+    spiceSourceName = gdsio::pathToUtf8(path.filename());
+    return true;
+}
+
+void App::autoBindSpice() {
+    if (!spiceLoaded) return;
+    spiceBinding.reset(gdsExtraction, spiceNetlist);
+    spiceBinding.autoBindById();
+}
+
+bool App::bindSpiceDevice(int deviceId, const std::string& externalName) {
+    if (!spiceLoaded) return false;
+    return spiceBinding.bind(deviceId, externalName);
+}
+
+bool App::unbindSpiceDevice(int deviceId) {
+    if (!spiceLoaded) return false;
+    return spiceBinding.unbind(deviceId);
+}
+
+void App::requestNetlistFocus(double x0Um, double y0Um, double x1Um, double y1Um) {
+    gdsFocusRectUm[0] = x0Um;
+    gdsFocusRectUm[1] = y0Um;
+    gdsFocusRectUm[2] = x1Um;
+    gdsFocusRectUm[3] = y1Um;
+    gdsNetlistFocusPending = true;
+}
+
+void App::selectNetlistDevice(int deviceId, bool focus) {
+    if (deviceId < 1 || deviceId > (int)gdsExtraction.devices.size()) deviceId = -1;
+    gdsSelectedDevice = deviceId;
+    if (!focus || deviceId < 0) return;
+    const netlist::Device& device = gdsExtraction.devices[(size_t)deviceId - 1u];
+    if (!device.bboxUm.valid) return;
+    requestNetlistFocus(device.bboxUm.x0, device.bboxUm.y0, device.bboxUm.x1, device.bboxUm.y1);
+}
+
+void App::selectNetlistDeviceExclusive(int deviceId, bool focus) {
+    gdsSelectedNet = -1;
+    refreshNetHighlightMask();
+    selectNetlistDevice(deviceId, focus);
+}
+
+void App::selectNetlistNet(int netId, bool focus) {
+    if (netId < 1 || netId > (int)gdsExtraction.nets.size()) netId = -1;
+    gdsSelectedNet = netId;
+    refreshNetHighlightMask();
+    if (!focus || netId < 0) return;
+    const netlist::Net& net = gdsExtraction.nets[(size_t)netId - 1u];
+    if (!net.bboxPx.valid) return;
+    // Raster pixels -> GDS micrometres (rows run downwards from the top edge).
+    const double nmpp = gdsExtraction.nmPerPixel;
+    const double x0 = (gdsExtraction.originXnm + net.bboxPx.x0 * nmpp) * 1e-3;
+    const double x1 = (gdsExtraction.originXnm + (net.bboxPx.x1 + 1.0) * nmpp) * 1e-3;
+    const double y0 = (gdsExtraction.originYnm - (net.bboxPx.y1 + 1.0) * nmpp) * 1e-3;
+    const double y1 = (gdsExtraction.originYnm - net.bboxPx.y0 * nmpp) * 1e-3;
+    requestNetlistFocus(x0, y0, x1, y1);
+}
+
+void App::clearNetlistSelection() {
+    gdsSelectedDevice = -1;
+    gdsSelectedNet = -1;
+    gdsNetlistFocusPending = false;
+    refreshNetHighlightMask();
+}
+
+void App::selectNetlistNetExclusive(int netId, bool focus) {
+    gdsSelectedDevice = -1;
+    selectNetlistNet(netId, focus);
+}
+
+int App::netPickAt(int pixelX, int pixelY) const {
+    if (netPickMap.empty() || pixelX < 0 || pixelY < 0 || pixelX >= netPickMapWidth ||
+        pixelY >= netPickMapHeight) {
+        return -1;
+    }
+    return netPickMap[(size_t)pixelY * (size_t)netPickMapWidth + (size_t)pixelX];
+}
+
+void App::buildNetPickMap() {
+    netPickMap.clear();
+    netPickMapWidth = 0;
+    netPickMapHeight = 0;
+    if (!gdsExtractionDone || !gdsExtraction.netGeometryCaptured) return;
+    const size_t pixels = (size_t)gdsExtraction.rasterWidth * (size_t)gdsExtraction.rasterHeight;
+    if (pixels == 0 || pixels > 90000000u) return;
+    netPickMap.assign(pixels, 0);
+    for (const netlist::Net& net : gdsExtraction.nets) {
+        if (net.runs.empty() || net.id < 1 || net.id > 65535) continue;
+        for (const netlist::NetRun& run : net.runs) {
+            uint16_t* row = netPickMap.data() + (size_t)run.y * (size_t)gdsExtraction.rasterWidth;
+            std::fill(row + run.x0, row + run.x1 + 1, (uint16_t)net.id);
+        }
+    }
+    netPickMapWidth = gdsExtraction.rasterWidth;
+    netPickMapHeight = gdsExtraction.rasterHeight;
+}
+
+void App::refreshNetHighlightMask() {
+    netHighlightMask.clear();
+    netHighlightMaskWidth = 0;
+    netHighlightMaskHeight = 0;
+    ++netHighlightStamp;
+    if (gdsSelectedNet < 1 || gdsSelectedNet > (int)gdsExtraction.nets.size()) return;
+    if (!gdsExtraction.netGeometryCaptured) return;
+    const netlist::Net& net = gdsExtraction.nets[(size_t)gdsSelectedNet - 1u];
+    if (net.runs.empty()) return;
+    const size_t pixels = (size_t)gdsExtraction.rasterWidth * (size_t)gdsExtraction.rasterHeight;
+    if (pixels == 0 || pixels > 80000000u) return;
+    netHighlightMask.assign(pixels, 0);
+    for (const netlist::NetRun& run : net.runs) {
+        uint8_t* row = netHighlightMask.data() + (size_t)run.y * (size_t)gdsExtraction.rasterWidth;
+        std::fill(row + run.x0, row + run.x1 + 1, 255);
+    }
+    netHighlightMaskWidth = gdsExtraction.rasterWidth;
+    netHighlightMaskHeight = gdsExtraction.rasterHeight;
+}
+
+std::string App::netlistDeviceLabel(int deviceId) const {
+    if (spiceLoaded) {
+        const std::string name = spiceBinding.deviceName(deviceId);
+        if (!name.empty()) return name;
+    }
+    return "M" + std::to_string(deviceId);
+}
+
+std::string App::netlistNetLabel(int netId) const {
+    if (netId < 1 || netId > (int)gdsExtraction.nets.size()) return {};
+    if (spiceLoaded) {
+        const std::string& name = spiceBinding.netName(netId);
+        if (!name.empty()) return name;
+    }
+    return gdsExtraction.nets[(size_t)netId - 1u].name;
+}
+
+std::vector<NetlistSearchResult> App::netlistSearch(const std::string& query) const {
+    std::vector<NetlistSearchResult> results;
+    const std::string needle = toLowerCopy(trimCopy(query));
+    if (needle.empty() || !gdsExtractionDone) return results;
+    constexpr int kMaxResults = 200;
+    auto matches = [&](const std::string& text) { return toLowerCopy(text).find(needle) != std::string::npos; };
+    for (const netlist::Device& device : gdsExtraction.devices) {
+        if (matches("M" + std::to_string(device.id)) ||
+            (spiceLoaded && matches(spiceBinding.deviceName(device.id)))) {
+            results.push_back({false, device.id});
+            if ((int)results.size() >= kMaxResults) return results;
+        }
+    }
+    for (const netlist::Net& net : gdsExtraction.nets) {
+        if (matches(net.name) || (spiceLoaded && matches(spiceBinding.netName(net.id)))) {
+            results.push_back({true, net.id});
+            if ((int)results.size() >= kMaxResults) return results;
+        }
+    }
+    return results;
+}
+
+std::string App::netlistElementContextJson() const {
+    if (!gdsExtractionDone) return {};
+    std::string json = "{\"schema\":\"visualgds.netlist_ref.v1\"";
+    json += ",\"gds\":\"" + escapeJsonString(gdsExtractionSource) + "\"";
+    json += ",\"cell\":\"" + escapeJsonString(gdsExtraction.cellName) + "\"";
+    if (!gdsOutputs.netlistJson.empty()) {
+        json += ",\"netlist_json\":\"" + escapeJsonString(gdsio::pathToUtf8(gdsOutputs.netlistJson)) + "\"";
+    }
+    if (!gdsOutputs.spice.empty()) {
+        json += ",\"netlist_spice\":\"" + escapeJsonString(gdsio::pathToUtf8(gdsOutputs.spice)) + "\"";
+    }
+    if (spiceLoaded && !spiceSourceName.empty()) {
+        json += ",\"spice_imported\":\"" + escapeJsonString(spiceSourceName) + "\"";
+    }
+    if (gdsSelectedDevice > 0 && gdsSelectedDevice <= (int)gdsExtraction.devices.size()) {
+        const netlist::Device& device = gdsExtraction.devices[(size_t)gdsSelectedDevice - 1u];
+        json += ",\"element\":{\"kind\":\"device\",\"id\":" + std::to_string(device.id);
+        json += ",\"label\":\"" + escapeJsonString(netlistDeviceLabel(device.id)) + "\"";
+        json += ",\"type\":\"" + escapeJsonString(device.type) + "\"";
+        json += ",\"gate\":" + std::to_string(device.gate);
+        json += ",\"source\":" + std::to_string(device.source);
+        json += ",\"drain\":" + std::to_string(device.drain);
+        json += ",\"nets\":{\"gate\":\"" + escapeJsonString(netlistNetLabel(device.gate)) + "\"";
+        json += ",\"source\":\"" + escapeJsonString(netlistNetLabel(device.source)) + "\"";
+        json += ",\"drain\":\"" + escapeJsonString(netlistNetLabel(device.drain)) + "\"}";
+        if (device.bboxUm.valid) {
+            json += ",\"bbox_um\":[" + jsonNumber(device.bboxUm.x0) + "," + jsonNumber(device.bboxUm.y0) +
+                    "," + jsonNumber(device.bboxUm.x1) + "," + jsonNumber(device.bboxUm.y1) + "]";
+        }
+        json += ",\"flags\":{";
+        json += "\"gate_tied\":" + std::string(device.gateTied ? "true" : "false");
+        json += ",\"source_drain_tied\":" + std::string(device.sourceDrainTied ? "true" : "false");
+        json += ",\"depletion_candidate\":" + std::string(device.depletionCandidate ? "true" : "false");
+        json += ",\"pullup\":" + std::string(device.pullupLoad ? "true" : "false");
+        json += "}}";
+    } else if (gdsSelectedNet > 0 && gdsSelectedNet <= (int)gdsExtraction.nets.size()) {
+        const netlist::Net& net = gdsExtraction.nets[(size_t)gdsSelectedNet - 1u];
+        json += ",\"element\":{\"kind\":\"net\",\"id\":" + std::to_string(net.id);
+        json += ",\"label\":\"" + escapeJsonString(netlistNetLabel(net.id)) + "\"";
+        json += ",\"extraction_name\":\"" + escapeJsonString(net.name) + "\"";
+        json += ",\"terminal_count\":" + std::to_string(net.terminalCount);
+        json += ",\"gate_count\":" + std::to_string(net.gateCount);
+        json += ",\"tap_count\":" + std::to_string(net.tapCount);
+        if (net.bboxPx.valid) {
+            json += ",\"bbox_px\":[" + jsonNumber(net.bboxPx.x0) + "," + jsonNumber(net.bboxPx.y0) +
+                    "," + jsonNumber(net.bboxPx.x1) + "," + jsonNumber(net.bboxPx.y1) + "]";
+        }
+        json += "}}";
+    } else if (gdsSelectedIssue >= 0 && gdsSelectedIssue < (int)gdsExtraction.issues.size()) {
+        const netlist::Issue& issue = gdsExtraction.issues[(size_t)gdsSelectedIssue];
+        json += ",\"element\":{\"kind\":\"issue\",\"id\":" + std::to_string(gdsSelectedIssue);
+        json += ",\"category\":\"" + escapeJsonString(issue.category) + "\"";
+        json += ",\"message\":\"" + escapeJsonString(issue.message) + "\"";
+        json += ",\"severity\":\"" +
+                std::string(issue.severity == netlist::Issue::Severity::Error
+                                ? "error"
+                                : issue.severity == netlist::Issue::Severity::Warning ? "warning" : "info") +
+                "\"";
+        if (issue.gdsUm.valid) {
+            json += ",\"bbox_um\":[" + jsonNumber(issue.gdsUm.x0) + "," + jsonNumber(issue.gdsUm.y0) +
+                    "," + jsonNumber(issue.gdsUm.x1) + "," + jsonNumber(issue.gdsUm.y1) + "]";
+        }
+        if (issue.device > 0) json += ",\"device\":" + std::to_string(issue.device);
+        if (issue.net > 0) json += ",\"net\":" + std::to_string(issue.net);
+        json += "}}";
+    } else {
+        return {};
+    }
+    return json;
+}
+
+void App::addNetlistAgentTask() {
+    if (!gdsExtractionDone) return;
+    std::string title;
+    std::string desc;
+    if (gdsSelectedDevice > 0) {
+        const netlist::Device& device = gdsExtraction.devices[(size_t)gdsSelectedDevice - 1u];
+        title = "Нетлист: " + netlistDeviceLabel(device.id) + " (" + device.type + ")";
+        desc = "Транзистор " + netlistDeviceLabel(device.id) + ": затвор " + netlistNetLabel(device.gate) +
+               ", исток " + netlistNetLabel(device.source) + ", сток " + netlistNetLabel(device.drain) +
+               ". Контекст содержит точные координаты и файлы нетлиста.";
+    } else if (gdsSelectedNet > 0) {
+        title = "Нетлист: цепь " + netlistNetLabel(gdsSelectedNet);
+        desc = "Цепь " + netlistNetLabel(gdsSelectedNet) + ": " +
+               std::to_string(gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].gateCount) + " затворов, " +
+               std::to_string(gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].terminalCount) + " терминалов.";
+    } else if (gdsSelectedIssue >= 0) {
+        const netlist::Issue& issue = gdsExtraction.issues[(size_t)gdsSelectedIssue];
+        title = "Проблема: " + issue.category;
+        desc = issue.message;
+    } else {
+        return;
+    }
+    AgentTask task;
+    task.id = nextTaskId++;
+    task.title = title.substr(0, 58);
+    task.desc = desc;
+    task.status = "queue";
+    task.agent = "—";
+    task.time = currentClock();
+    task.tag = "нетлист";
+    task.context = netlistElementContextJson();
+    tasks.insert(tasks.begin(), task);
+    saveQueue();
+    showToast("Задание добавлено в очередь агентов");
+}
+
 void App::setRunMultiplier(int value) {
     if (value != 1 && value != 2 && value != 4) value = 1;
     settings.runMultiplier = value;
@@ -904,6 +1222,21 @@ bool App::extractGds(const std::filesystem::path& path) {
     gdsIssuesMatchProject = false;
     gdsSelectedIssue = -1;
     gdsIssueFocusPending = false;
+    clearNetlistSelection();
+    gdsNetlistSearch.clear();
+    spiceLoaded = false;
+    spiceSourceName.clear();
+    spiceError.clear();
+    spiceBindInput.clear();
+    spiceNetlist = spice::Netlist{};
+    spiceBinding = spice::Binding{};
+    netHighlightMask.clear();
+    netHighlightMaskWidth = 0;
+    netHighlightMaskHeight = 0;
+    ++netHighlightStamp;
+    netPickMap.clear();
+    netPickMapWidth = 0;
+    netPickMapHeight = 0;
     gdsExtraction = netlist::Extraction{};
     gdsOutputs = netlist::OutputPaths{};
     netMapping = netsim::Mapping{};
@@ -946,6 +1279,7 @@ bool App::extractGds(const std::filesystem::path& path) {
     gdsExtraction = std::move(extraction);
     gdsOutputs = std::move(outputs);
     gdsExtractionDone = true;
+    buildNetPickMap();
     gdsExtractionError.clear();
     gdsIssueFilter = 3;
     gdsIssuePage = 0;

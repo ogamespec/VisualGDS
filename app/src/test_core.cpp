@@ -502,6 +502,128 @@ int main() {
             std::fprintf(stderr, "example extraction failed: %s\n", app.gdsExtractionError.c_str());
             return 10;
         }
+        // Per-net raster runs must exist for the topology overlay and stay
+        // inside the raster: rows in order, x0 <= x1, bounds valid.
+        if (!app.gdsExtraction.netGeometryCaptured) {
+            std::fprintf(stderr, "net geometry was not captured for the overlay\n");
+            return 26;
+        }
+        {
+            int netsWithRuns = 0;
+            for (const netlist::Net& net : app.gdsExtraction.nets) {
+                if (!net.runs.empty()) ++netsWithRuns;
+            }
+            std::fprintf(stderr, "net geometry: captured=%d raster=%dx%d nets_with_runs=%d/%d\n",
+                         app.gdsExtraction.netGeometryCaptured ? 1 : 0, app.gdsExtraction.rasterWidth,
+                         app.gdsExtraction.rasterHeight, netsWithRuns, (int)app.gdsExtraction.nets.size());
+        }
+        const netlist::Net* groundNet = nullptr;
+        long long groundRunPixels = 0;
+        for (const netlist::Net& net : app.gdsExtraction.nets) {
+            if (net.power == netlist::PowerRole::None) continue;
+            if (!net.runs.empty() && net.bboxPx.valid) {
+                groundNet = &net;
+                break;
+            }
+        }
+        if (!groundNet) {
+            // No power nets in this file: fall back to the largest net.
+            size_t best = 0;
+            for (size_t i = 0; i < app.gdsExtraction.nets.size(); ++i) {
+                if (app.gdsExtraction.nets[i].runs.size() > app.gdsExtraction.nets[best].runs.size()) best = i;
+            }
+            if (!app.gdsExtraction.nets[best].runs.empty()) groundNet = &app.gdsExtraction.nets[best];
+        }
+        if (!groundNet) {
+            std::fprintf(stderr, "no net with raster runs for the overlay\n");
+            return 26;
+        }
+        int lastRow = -1;
+        for (const netlist::NetRun& run : groundNet->runs) {
+            if (run.y < lastRow || run.y >= app.gdsExtraction.rasterHeight || run.x0 > run.x1 ||
+                run.x1 >= app.gdsExtraction.rasterWidth) {
+                std::fprintf(stderr, "GND net run out of order or out of the raster\n");
+                return 26;
+            }
+            lastRow = run.y;
+            groundRunPixels += run.x1 - run.x0 + 1;
+        }
+        std::fprintf(stderr, "net geometry: %s runs=%d pixels=%lld bbox %.0f..%.0f x %.0f..%.0f px\n",
+                     groundNet->name.c_str(), (int)groundNet->runs.size(), groundRunPixels,
+                     groundNet->bboxPx.x0, groundNet->bboxPx.x1, groundNet->bboxPx.y0, groundNet->bboxPx.y1);
+        // SPICE round trip: every extracted device serialized to M-cards binds
+        // back by id with zero mismatches; a broken gate name is flagged.
+        {
+            std::vector<std::string> names(app.gdsExtraction.nets.size() + 1u);
+            for (const netlist::Net& net : app.gdsExtraction.nets) {
+                if (net.id >= 1 && (size_t)net.id < names.size()) names[(size_t)net.id] = net.name;
+            }
+            auto emitSpice = [&](bool corrupt) {
+                std::string text = "* round trip\n";
+                for (const netlist::Device& device : app.gdsExtraction.devices) {
+                    std::string type = device.type;
+                    for (char& c : type) c = (char)std::toupper((unsigned char)c);
+                    std::string gate = device.gate >= 0 && (size_t)device.gate < names.size()
+                                           ? names[(size_t)device.gate]
+                                           : std::string("N0");
+                    if (corrupt && device.id == 1) gate = "BOGUS_NET";
+                    text += "M" + std::to_string(device.id) + " " +
+                            (device.drain >= 0 && (size_t)device.drain < names.size() ? names[(size_t)device.drain]
+                                                                                      : std::string("N0")) +
+                            " " + gate + " " +
+                            (device.source >= 0 && (size_t)device.source < names.size() ? names[(size_t)device.source]
+                                                                                        : std::string("N0")) +
+                            " " + device.bulk + " " + type + "\n";
+                }
+                return text;
+            };
+            spice::Netlist roundTrip;
+            std::string spiceParseError;
+            if (!roundTrip.parse(emitSpice(false), spiceParseError) ||
+                (int)roundTrip.devices.size() != (int)app.gdsExtraction.devices.size()) {
+                std::fprintf(stderr, "spice round trip parse failed: %s\n", spiceParseError.c_str());
+                return 27;
+            }
+            spice::Binding binding;
+            binding.reset(app.gdsExtraction, roundTrip);
+            const int boundCount = binding.autoBindById();
+            const spice::Comparison& comparison = binding.comparison();
+            std::fprintf(stderr,
+                         "spice round trip: devices=%d bound=%d adopted=%d conflicts=%d wiring=%d types=%d\n",
+                         (int)roundTrip.devices.size(), boundCount, comparison.adoptedNets,
+                         (int)comparison.conflicts.size(), comparison.wiringMismatches, comparison.typeMismatches);
+            if (boundCount != (int)app.gdsExtraction.devices.size() || comparison.matched != boundCount ||
+                comparison.wiringMismatches != 0 || comparison.typeMismatches != 0 ||
+                !comparison.conflicts.empty()) {
+                std::fprintf(stderr, "spice round trip binding is inconsistent\n");
+                return 27;
+            }
+            spice::Netlist broken;
+            if (!broken.parse(emitSpice(true), spiceParseError)) {
+                std::fprintf(stderr, "spice broken parse failed: %s\n", spiceParseError.c_str());
+                return 27;
+            }
+            spice::Binding brokenBinding;
+            brokenBinding.reset(app.gdsExtraction, broken);
+            brokenBinding.autoBindById();
+            if (brokenBinding.comparison().wiringMismatches < 1) {
+                std::fprintf(stderr, "spice comparison missed the corrupted gate\n");
+                return 27;
+            }
+            std::fprintf(stderr, "spice comparison: corrupted gate detected (%d mismatch)\n",
+                         brokenBinding.comparison().wiringMismatches);
+            // Manual binding moves a device onto another external card.
+            if (!binding.bind(2, "M1") || binding.deviceForExternal(0) != 2 ||
+                binding.externalForDevice(1) != -1 || binding.externalForDevice(2) != 0) {
+                std::fprintf(stderr, "spice manual bind failed\n");
+                return 27;
+            }
+            if (!binding.unbind(2) || binding.externalForDevice(2) != -1) {
+                std::fprintf(stderr, "spice manual unbind failed\n");
+                return 27;
+            }
+            std::fprintf(stderr, "spice manual bind/unbind ok\n");
+        }
         netsim::Mapping mapping = netsim::autoMapping(app.gdsExtraction);
         netsim::Simulator sim;
         std::string simError;

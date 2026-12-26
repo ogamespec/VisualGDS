@@ -11,6 +11,7 @@
 
 #include "netlist_extract.h"
 #include "netlist_sim.h"
+#include "spice_netlist.h"
 
 enum class LayoutMode : int { Cockpit = 0, Flow = 1, Studio = 2 };
 enum class ModalKind : int { None = 0, Settings = 1, Wizard = 2, Agents = 3, Scenario = 4, Netlist = 5, SimMapping = 6 };
@@ -115,6 +116,13 @@ struct MarkerDef {
     float x = 0.5f;
     float y = 0.5f;
     const char* signal = "clk";
+};
+
+// One match of the netlist search box: a device (isNet=false) or a net
+// (isNet=true) referenced by extraction id.
+struct NetlistSearchResult {
+    bool isNet = false;
+    int id = 0;
 };
 
 struct WizardSource {
@@ -309,11 +317,64 @@ public:
     bool gdsIssueFocusPending = false;
     bool gdsIssuesMatchProject = false;
 
+    // Netlist elements drawn on the GDS canvas: device boxes with names, a
+    // selected element and a tinted route of the selected net.
+    bool gdsShowDeviceOverlay = true;
+    bool gdsShowDeviceLabels = true;
+    bool gdsShowNetHighlight = true;
+    int gdsSelectedDevice = -1; // extraction device id, -1 = none
+    int gdsSelectedNet = -1;    // extraction net id, -1 = none
+    bool gdsNetlistFocusPending = false;
+    double gdsFocusRectUm[4] = {0.0, 0.0, 0.0, 0.0}; // x0, y0, x1, y1 in GDS um
+    std::string gdsNetlistSearch;
+
+    // Imported SPICE netlist bound to the extraction (see spice_netlist.h).
+    spice::Netlist spiceNetlist;
+    spice::Binding spiceBinding;
+    bool spiceLoaded = false;
+    std::string spiceSourceName;
+    std::string spiceError;
+    std::string spiceBindInput; // manual bind input in the device card
+    int gdsNetlistModalTab = 0; // netlist modal: 0 issues, 1 spice comparison
+
+    // CPU mask of the selected net; ResourceCache uploads it as a texture and
+    // the canvas tints it over the layout. Bumped stamp invalidates the copy.
+    std::vector<uint8_t> netHighlightMask;
+    int netHighlightMaskWidth = 0;
+    int netHighlightMaskHeight = 0;
+    uint64_t netHighlightStamp = 0;
+    // Raster pixel -> net id: click picking and hover of nets on the canvas.
+    std::vector<uint16_t> netPickMap;
+    int netPickMapWidth = 0;
+    int netPickMapHeight = 0;
+
     bool addWizardSourceFromDialog();
     bool runWizardConversion();
     bool extractGds(const std::filesystem::path& path);
     bool openGdsAndExtractFromDialog();
     std::string lastVcdPath;
+
+    // Netlist overlay: SPICE import, binding, selection and the agent task.
+    bool loadSpiceForExtraction(const std::filesystem::path& path);
+    void autoBindSpice();
+    bool bindSpiceDevice(int deviceId, const std::string& externalName);
+    bool unbindSpiceDevice(int deviceId);
+    void selectNetlistDevice(int deviceId, bool focus);
+    void selectNetlistNet(int netId, bool focus);
+    // Canvas clicks select exactly one element: the other one is dropped.
+    void selectNetlistDeviceExclusive(int deviceId, bool focus);
+    void selectNetlistNetExclusive(int netId, bool focus);
+    void clearNetlistSelection();
+    bool netPickReady() const { return !netPickMap.empty(); }
+    int netPickAt(int pixelX, int pixelY) const;
+    void requestNetlistFocus(double x0Um, double y0Um, double x1Um, double y1Um);
+    std::vector<NetlistSearchResult> netlistSearch(const std::string& query) const;
+    void refreshNetHighlightMask();
+    void buildNetPickMap();
+    std::string netlistDeviceLabel(int deviceId) const; // bound name or M<id>
+    std::string netlistNetLabel(int netId) const;       // adopted or extraction name
+    std::string netlistElementContextJson() const;      // machine context for agents
+    void addNetlistAgentTask();
 
     // GDS netlist simulation.  The demo engine above is left intact; the GDS
     // browser gets its own switch-level runtime and signal set.

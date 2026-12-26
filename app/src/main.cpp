@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -37,6 +38,9 @@ struct CommandLine {
     double pxPerUnit = 0.0;  // one layout grid cell in this many screen pixels
     bool noSnap = false;
     std::string dumpView;    // file receiving the effective canvas view
+    std::string spicePath;   // SPICE netlist imported and bound after --gds
+    std::string focusDevice; // select + zoom to a device: "M123" or "123"
+    std::string focusNet;    // select + zoom to a net by its display name
     bool demo = false;
     bool simulate = false;
     int width = 1600;
@@ -62,6 +66,9 @@ CommandLine parseArgs(int argc, char** argv) {
         else if (arg == "--no-snap") options.noSnap = true;
         else if (arg == "--layers" && i + 1 < argc) options.layers = argv[++i];
         else if (arg == "--dump-view" && i + 1 < argc) options.dumpView = argv[++i];
+        else if (arg == "--spice" && i + 1 < argc) options.spicePath = argv[++i];
+        else if (arg == "--focus-device" && i + 1 < argc) options.focusDevice = argv[++i];
+        else if (arg == "--focus-net" && i + 1 < argc) options.focusNet = argv[++i];
         else if (arg == "--center" && i + 1 < argc) {
             const std::string value = argv[++i];
             const size_t comma = value.find(',');
@@ -286,6 +293,56 @@ int main(int argc, char** argv) {
     app.gdsViewDumpPath = options.dumpView;
     if (!options.gdsPath.empty()) {
         app.extractGds(std::filesystem::path(options.gdsPath));
+    }
+    if (!options.spicePath.empty()) {
+        if (!app.loadSpiceForExtraction(std::filesystem::path(options.spicePath))) {
+            std::fprintf(stderr, "SPICE import: %s\n", app.spiceError.c_str());
+        } else {
+            const spice::Comparison& comparison = app.spiceBinding.comparison();
+            std::fprintf(stderr, "SPICE: %s · устройств %d · привязано %d · имён цепей %d · конфликтов %d · расхождений %d\n",
+                         options.spicePath.c_str(), (int)app.spiceNetlist.devices.size(), comparison.matched,
+                         comparison.adoptedNets, (int)comparison.conflicts.size(), comparison.wiringMismatches);
+        }
+    }
+    if (!options.focusDevice.empty() && app.gdsExtractionDone) {
+        const std::string& name = options.focusDevice;
+        const std::string digits = (!name.empty() && (name[0] == 'M' || name[0] == 'm')) ? name.substr(1) : name;
+        const bool allDigits = !digits.empty() &&
+            std::all_of(digits.begin(), digits.end(), [](char c) { return std::isdigit((unsigned char)c); });
+        int deviceId = allDigits ? std::atoi(digits.c_str()) : -1;
+        if (deviceId < 1 && app.spiceLoaded) {
+            const int externalIndex = app.spiceNetlist.findDevice(name);
+            if (externalIndex >= 0) deviceId = app.spiceBinding.deviceForExternal(externalIndex);
+        }
+        if (deviceId >= 1 && deviceId <= (int)app.gdsExtraction.devices.size()) {
+            app.selectNetlistDevice(deviceId, true);
+            std::fprintf(stderr, "focus: device %d (%s)\n", deviceId, app.netlistDeviceLabel(deviceId).c_str());
+        } else {
+            std::fprintf(stderr, "focus-device: устройство «%s» не найдено\n", name.c_str());
+        }
+    }
+    if (!options.focusNet.empty() && app.gdsExtractionDone) {
+        int netId = -1;
+        for (const netlist::Net& net : app.gdsExtraction.nets) {
+            std::string label = app.netlistNetLabel(net.id);
+            for (char& c : label) c = (char)std::tolower((unsigned char)c);
+            std::string wanted = options.focusNet;
+            for (char& c : wanted) c = (char)std::tolower((unsigned char)c);
+            if (label == wanted) {
+                netId = net.id;
+                break;
+            }
+        }
+        if (netId > 0) {
+            app.selectNetlistNet(netId, true);
+            std::fprintf(stderr, "focus: net %d (%s)\n", netId, app.netlistNetLabel(netId).c_str());
+        } else {
+            std::fprintf(stderr, "focus-net: цепь «%s» не найдена\n", options.focusNet.c_str());
+        }
+    }
+    // Explicit element focus means the canvas, not the report window.
+    if ((!options.focusDevice.empty() || !options.focusNet.empty()) && app.modal == ModalKind::Netlist) {
+        app.modal = ModalKind::None;
     }
     if (options.simulate) {
         std::string error;

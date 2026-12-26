@@ -177,6 +177,16 @@ struct ResourceCache {
     int gdsViewportTextureWidth = 0;
     int gdsViewportTextureHeight = 0;
 
+    // Tint layer of the selected net: white RGBA whose alpha channel is the
+    // net mask from App::netHighlightMask. Rebuilt when the stamp differs.
+    SDL_Texture* netHighlightTexture = nullptr;
+    int netHighlightTextureWidth = 0;
+    int netHighlightTextureHeight = 0;
+    uint64_t netHighlightTextureStamp = 0;
+    // Uploads App::netHighlightMask when its stamp moved. Returns false while
+    // there is nothing to draw (no selection, oversized raster).
+    bool updateNetHighlight(const App& app);
+
     // Wizard live preview: a composite of the loaded mask PNGs, built on a
     // worker thread and uploaded here when ready. `wizardPreviewStamp` is the
     // App::wizardPreviewStamp value the current texture reflects.

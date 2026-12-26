@@ -36,6 +36,9 @@ struct Options {
     WellMode wellMode = WellMode::PmosInside;
     double nmPerPixel = 100.0;
     std::size_t maxRasterPixels = 220000000;
+    // Per-net raster runs are captured while the label maps are alive; past
+    // this pixel budget the capture is skipped and nets keep empty runs.
+    std::size_t maxGeometryPixels = 90000000;
     bool powerAware = true; // use rails/power vias to seed nets and orient sources
     std::string sourcePath;
 };
@@ -43,6 +46,15 @@ struct Options {
 struct BBox {
     double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
     bool valid = false;
+};
+
+// Horizontal raster run of a net on any conductor layer (active/poly/metal/
+// via). Rows are in extraction-raster pixels; x1 is inclusive. The runs feed
+// the topology overlay: a selected net is tinted pixel-exactly on the GDS.
+struct NetRun {
+    int32_t y = 0;
+    int32_t x0 = 0;
+    int32_t x1 = 0;
 };
 
 struct Issue {
@@ -89,6 +101,10 @@ struct Net {
     int tapCount = 0;
     bool isolated = false;
     PowerRole power = PowerRole::None; // seeded by a rail or power vias
+    // Raster geometry of the conductor pixels assigned to this net. Empty when
+    // the raster is too large to capture (see Options::maxGeometryPixels).
+    std::vector<NetRun> runs;
+    BBox bboxPx; // raster-pixel bounds of the runs, valid when runs is non-empty
 };
 
 struct Counts {
@@ -123,6 +139,7 @@ struct Extraction {
     double originXnm = 0.0;
     double originYnm = 0.0;
     Counts counts;
+    bool netGeometryCaptured = false; // net runs/bboxes are available for the overlay
     std::vector<Device> devices;
     std::vector<Net> nets;
     std::vector<Issue> issues;

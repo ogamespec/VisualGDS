@@ -52,6 +52,9 @@ std::string pathToUtf8(const std::filesystem::path& path);
 
 std::filesystem::path pickGdsFile();
 
+// Native "Open" dialog for SPICE netlists (.sp/.spi/.cdl/.spice).
+std::filesystem::path pickSpiceFile();
+
 // Native "Save As" dialog for GDS results. `suggested` pre-fills the name.
 std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested);
 

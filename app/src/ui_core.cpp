@@ -306,6 +306,41 @@ ResourceCache::~ResourceCache() {
     if (wizardPreviewThread.joinable()) wizardPreviewThread.join();
     if (wizardPreview) SDL_DestroyTexture(wizardPreview);
     if (gdsViewportTexture) SDL_DestroyTexture(gdsViewportTexture);
+    if (netHighlightTexture) SDL_DestroyTexture(netHighlightTexture);
+}
+
+bool ResourceCache::updateNetHighlight(const App& app) {
+    if (netHighlightTextureStamp == app.netHighlightStamp) {
+        return netHighlightTexture != nullptr;
+    }
+    netHighlightTextureStamp = app.netHighlightStamp;
+    if (netHighlightTexture) {
+        SDL_DestroyTexture(netHighlightTexture);
+        netHighlightTexture = nullptr;
+        netHighlightTextureWidth = 0;
+        netHighlightTextureHeight = 0;
+    }
+    if (!renderer || app.netHighlightMask.empty() || app.netHighlightMaskWidth <= 0 ||
+        app.netHighlightMaskHeight <= 0) {
+        return false;
+    }
+    // White pixels with the mask as alpha; the canvas multiplies in the tint.
+    const int width = app.netHighlightMaskWidth;
+    const int height = app.netHighlightMaskHeight;
+    std::vector<uint32_t> rgba((size_t)width * (size_t)height);
+    for (size_t i = 0; i < rgba.size(); ++i) {
+        const uint32_t alpha = app.netHighlightMask[i];
+        rgba[i] = 0x00FFFFFFu | (alpha << 24u);
+    }
+    netHighlightTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                            width, height);
+    if (!netHighlightTexture) return false;
+    SDL_SetTextureBlendMode(netHighlightTexture, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(netHighlightTexture, SDL_SCALEMODE_LINEAR);
+    SDL_UpdateTexture(netHighlightTexture, nullptr, rgba.data(), (size_t)width * 4u);
+    netHighlightTextureWidth = width;
+    netHighlightTextureHeight = height;
+    return true;
 }
 
 void ResourceCache::updateWizardPreview(const App& app, uint32_t backgroundRgb) {
