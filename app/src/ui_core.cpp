@@ -2,6 +2,7 @@
 
 #include "gds.h"
 #include "gds_view.h"
+#include "i18n.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,29 +37,29 @@ ImU32 mixColor(ImU32 a, ImU32 b, float t) {
 }
 
 std::string issueCategoryRu(const std::string& category) {
-    if (category == "gds_loader") return "Загрузчик GDS";
-    if (category == "text_labels_unmapped") return "Текстовые метки GDS";
-    if (category == "layer_missing") return "Отсутствует слой";
-    if (category == "channel_terminal_count") return "Неверное число областей diffusion";
-    if (category == "channel_without_poly") return "Канал без poly";
-    if (category == "via_unconnected") return "Via без проводящих слоёв";
-    if (category == "via_channel_overlap") return "Metal-via частично на канале";
-    if (category == "via_poly_diffusion") return "Контакт poly-diffusion без metal";
-    if (category == "via_poly_only") return "Via только на poly";
-    if (category == "via_metal_only") return "Via только на metal";
-    if (category == "via_ambiguous") return "Неоднозначный контакт via";
-    if (category == "via_rail_conflict") return "Контакт под VDD и GND";
-    if (category == "vdd_gnd_short") return "Замыкание VDD–GND";
-    if (category == "device_source_drain_tied") return "Исток и сток в одной цепи";
-    if (category == "buried_contacts") return "Buried-контакты";
-    if (category == "metal_contacts") return "Metal-контакты";
-    if (category == "diffusion_taps") return "Контакты только к diffusion";
-    if (category == "poly_diffusion_contacts") return "Контакты poly-diffusion";
-    if (category == "gate_tied_devices") return "Затвор соединён с истоком/стоком";
-    if (category == "depletion_candidates") return "Кандидаты в depletion";
-    if (category == "depletion_pullups") return "Depletion-подтяжки (резисторы)";
-    if (category == "supplies_and_ports") return "VDD/VSS и порты";
-    if (category == "isolated_nets") return "Изолированные цепи";
+    if (category == "gds_loader") return tr("Загрузчик GDS");
+    if (category == "text_labels_unmapped") return tr("Текстовые метки GDS");
+    if (category == "layer_missing") return tr("Отсутствует слой");
+    if (category == "channel_terminal_count") return tr("Неверное число областей diffusion");
+    if (category == "channel_without_poly") return tr("Канал без poly");
+    if (category == "via_unconnected") return tr("Via без проводящих слоёв");
+    if (category == "via_channel_overlap") return tr("Metal-via частично на канале");
+    if (category == "via_poly_diffusion") return tr("Контакт poly-diffusion без metal");
+    if (category == "via_poly_only") return tr("Via только на poly");
+    if (category == "via_metal_only") return tr("Via только на metal");
+    if (category == "via_ambiguous") return tr("Неоднозначный контакт via");
+    if (category == "via_rail_conflict") return tr("Контакт под VDD и GND");
+    if (category == "vdd_gnd_short") return tr("Замыкание VDD–GND");
+    if (category == "device_source_drain_tied") return tr("Исток и сток в одной цепи");
+    if (category == "buried_contacts") return tr("Buried-контакты");
+    if (category == "metal_contacts") return tr("Metal-контакты");
+    if (category == "diffusion_taps") return tr("Контакты только к diffusion");
+    if (category == "poly_diffusion_contacts") return tr("Контакты poly-diffusion");
+    if (category == "gate_tied_devices") return tr("Затвор соединён с истоком/стоком");
+    if (category == "depletion_candidates") return tr("Кандидаты в depletion");
+    if (category == "depletion_pullups") return tr("Depletion-подтяжки (резисторы)");
+    if (category == "supplies_and_ports") return tr("VDD/VSS и порты");
+    if (category == "isolated_nets") return tr("Изолированные цепи");
     return category;
 }
 
@@ -240,12 +241,80 @@ ImFont* FontSet::get(int size, bool semi) const {
 }
 
 static ImVector<ImWchar> gGlyphRanges;
+static ImVector<ImWchar> gCjkRanges;
+static const char* gCjkFontPath = nullptr;
+
+// Collects every CJK-range codepoint (>= 0x2000) used by the Chinese column
+// of the translation table, so the atlas bakes only the hanzi actually drawn.
+static void buildCjkRanges(ImVector<ImWchar>& out) {
+    std::vector<unsigned int> cps;
+    for (int s = 0; s < trTableSpanCount(); ++s) {
+        const TrSpan span = trTableSpan(s);
+        for (int i = 0; i < span.size; ++i) {
+            const char* str = span.data[i].zh;
+            while (str && *str) {
+                const unsigned char b0 = (unsigned char)*str;
+                int len = 0;
+                unsigned int cp = b0;
+                if (b0 < 0x80) {
+                    str += 1;
+                    continue;
+                } else if ((b0 & 0xE0) == 0xC0) {
+                    len = 2;
+                    cp = b0 & 0x1Fu;
+                } else if ((b0 & 0xF0) == 0xE0) {
+                    len = 3;
+                    cp = b0 & 0x0Fu;
+                } else if ((b0 & 0xF8) == 0xF0) {
+                    len = 4;
+                    cp = b0 & 0x07u;
+                }
+                if (len == 0) {
+                    str += 1;
+                    continue;
+                }
+                bool ok = true;
+                for (int k = 1; k < len; ++k) {
+                    const unsigned char b = (unsigned char)str[k];
+                    if ((b & 0xC0) != 0x80) {
+                        ok = false;
+                        break;
+                    }
+                    cp = (cp << 6) | (unsigned int)(b & 0x3Fu);
+                }
+                if (ok && cp >= 0x2000 && cp < 0x10000u) cps.push_back(cp);
+                str += len;
+            }
+        }
+    }
+    std::sort(cps.begin(), cps.end());
+    cps.erase(std::unique(cps.begin(), cps.end()), cps.end());
+    out.clear();
+    for (size_t i = 0; i < cps.size();) {
+        size_t j = i;
+        while (j + 1 < cps.size() && cps[j + 1] == cps[j] + 1) ++j;
+        out.push_back((ImWchar)cps[i]);
+        out.push_back((ImWchar)cps[j]);
+        i = j + 1;
+    }
+    out.push_back(0);
+}
 
 void loadFonts(ImGuiIO& io, FontSet& fonts) {
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
     builder.AddText("→←↑↓·×—–…•✓∞°№");
     builder.BuildRanges(&gGlyphRanges);
+    // Chinese needs a CJK-capable face; merge it into every size over the
+    // exact codepoints the UI uses. Skipped silently when no system font.
+    buildCjkRanges(gCjkRanges);
+    for (const char* candidate : {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc"}) {
+        std::error_code ec;
+        if (std::filesystem::exists(candidate, ec)) {
+            gCjkFontPath = candidate;
+            break;
+        }
+    }
     const char* regularPath = "C:/Windows/Fonts/segoeui.ttf";
     const char* semiboldPath = "C:/Windows/Fonts/seguisb.ttf";
     auto load = [&](const char* path, int size, bool semi) {
@@ -255,6 +324,14 @@ void loadFonts(ImGuiIO& io, FontSet& fonts) {
         config.OversampleV = 1;
         config.PixelSnapH = true;
         ImFont* font = io.Fonts->AddFontFromFileTTF(path, (float)pixelSize, &config, gGlyphRanges.Data);
+        if (font && gCjkFontPath && gCjkRanges.Size > 1) {
+            ImFontConfig cjk;
+            cjk.MergeMode = true;
+            cjk.OversampleH = 1;
+            cjk.OversampleV = 1;
+            cjk.PixelSnapH = true;
+            io.Fonts->AddFontFromFileTTF(gCjkFontPath, (float)pixelSize, &cjk, gCjkRanges.Data);
+        }
         if (!font) font = io.Fonts->AddFontDefault();
         if (semi) fonts.semibold[size] = font; else fonts.regular[size] = font;
     };
@@ -642,18 +719,19 @@ ImFont* UI::font(int size, bool semi) const { return fonts ? fonts->get(size, se
 ImVec2 UI::measure(const char* text, int size, bool semi) const {
     ImFont* f = font(size, semi);
     if (!f || !text) return ImVec2(0, 0);
-    return f->CalcTextSizeA((float)fontPixelSize(size), FLT_MAX, 0.0f, text);
+    return f->CalcTextSizeA((float)fontPixelSize(size), FLT_MAX, 0.0f, tr(text));
 }
 
 void UI::text(float x, float y, const char* text, ImU32 color, int size, bool semi) {
     if (!text || !*text) return;
     ImFont* f = font(size, semi);
     if (!f) return;
-    dl->AddText(f, (float)fontPixelSize(size), ImVec2(x, y), color, text);
+    dl->AddText(f, (float)fontPixelSize(size), ImVec2(x, y), color, tr(text));
 }
 
 void UI::textAligned(Rect r, const char* text, ImU32 color, int size, bool semi, float alignX, float alignY) {
     if (!text || !*text) return;
+    text = tr(text);
     const ImVec2 s = measure(text, size, semi);
     const float x = r.x + (r.w - s.x) * alignX;
     const float y = r.y + (r.h - s.y) * alignY;
@@ -667,7 +745,7 @@ void UI::paragraph(Rect r, const char* text, ImU32 color, int size, bool semi, f
     if (!f) return;
     (void)lineFactor;
     dl->PushClipRect(r.min(), r.max(), true);
-    dl->AddText(f, (float)fontPixelSize(size), ImVec2(r.x, r.y), color, text, nullptr, r.w);
+    dl->AddText(f, (float)fontPixelSize(size), ImVec2(r.x, r.y), color, tr(text), nullptr, r.w);
     dl->PopClipRect();
 }
 
@@ -705,6 +783,7 @@ bool UI::hit(Rect r, bool enabled, bool* hovered) {
 bool UI::button(Rect r, const char* label, ButtonStyle style, Icon iconValue, bool enabled, int fontSize, bool semi) {
     bool hovered = false;
     const bool clicked = hit(r, enabled, &hovered);
+    label = tr(label);
     ImU32 bg = th->panel2, border = th->line, fg = th->ink2;
     switch (style) {
         case ButtonStyle::Primary:
@@ -994,6 +1073,96 @@ void UI::icon(Icon ic, Rect b, ImU32 c, float t) {
             break;
         default: break;
     }
+}
+
+// Procedural language flags: national colors in a rounded box, drawn with the
+// same vector primitives as the icon set above (no textures, no atlas).
+void drawFlag(ImDrawList* dl, Rect box, Lang lang, float radius) {
+    if (box.w <= 1.0f || box.h <= 1.0f) return;
+    const float x = box.x, y = box.y, w = box.w, h = box.h;
+    auto band = [&](float v0, float v1, ImU32 col) { // horizontal stripe
+        dl->AddRectFilled(ImVec2(x, y + v0 * h), ImVec2(x + w, y + v1 * h), col);
+    };
+    auto fill = [&](ImU32 col) { dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col); };
+    // Five-point star via center-fan triangles (the outline is concave).
+    constexpr float kPi = 3.14159265358979323846f;
+    auto star = [&](float cx, float cy, float rOuter, float rot, ImU32 col) {
+        const float rInner = rOuter * 0.382f;
+        ImVec2 pts[10];
+        for (int i = 0; i < 10; ++i) {
+            const float ang = rot + kPi * (float)i / 5.0f + kPi * 0.5f;
+            const float r = (i % 2 == 0) ? rOuter : rInner;
+            pts[i] = ImVec2(cx + std::cos(ang) * r, cy - std::sin(ang) * r);
+        }
+        for (int i = 0; i < 10; ++i) {
+            const ImVec2& a = pts[i];
+            const ImVec2& b2 = pts[(i + 1) % 10];
+            dl->AddTriangleFilled(ImVec2(cx, cy), a, b2, col);
+        }
+    };
+    switch (lang) {
+        case Lang::Ru: // white / blue / red horizontal tricolor
+            band(0.0f, 0.3334f, IM_COL32(255, 255, 255, 255));
+            band(0.3334f, 0.6667f, IM_COL32(0, 57, 166, 255));
+            band(0.6667f, 1.0f, IM_COL32(213, 43, 30, 255));
+            break;
+        case Lang::De: // black / red / gold horizontal tricolor
+            band(0.0f, 0.3334f, IM_COL32(20, 20, 20, 255));
+            band(0.3334f, 0.6667f, IM_COL32(221, 0, 0, 255));
+            band(0.6667f, 1.0f, IM_COL32(255, 206, 0, 255));
+            break;
+        case Lang::En: { // simplified Union Jack
+            const ImU32 navy = IM_COL32(1, 33, 105, 255);
+            const ImU32 white = IM_COL32(255, 255, 255, 255);
+            const ImU32 red = IM_COL32(200, 16, 46, 255);
+            fill(navy);
+            const float diagW = h * 0.22f;
+            dl->AddLine(ImVec2(x, y), ImVec2(x + w, y + h), white, diagW);
+            dl->AddLine(ImVec2(x + w, y), ImVec2(x, y + h), white, diagW);
+            const float redDiagW = h * 0.08f;
+            dl->AddLine(ImVec2(x, y), ImVec2(x + w, y + h), red, redDiagW);
+            dl->AddLine(ImVec2(x + w, y), ImVec2(x, y + h), red, redDiagW);
+            dl->AddRectFilled(ImVec2(x + w * 0.40f, y), ImVec2(x + w * 0.60f, y + h), white);
+            dl->AddRectFilled(ImVec2(x, y + h * 0.30f), ImVec2(x + w, y + h * 0.70f), white);
+            dl->AddRectFilled(ImVec2(x + w * 0.45f, y), ImVec2(x + w * 0.55f, y + h), red);
+            dl->AddRectFilled(ImVec2(x, y + h * 0.42f), ImVec2(x + w, y + h * 0.58f), red);
+            break;
+        }
+        case Lang::Zh: { // red field, one large + four small gold stars
+            const ImU32 red = IM_COL32(222, 41, 16, 255);
+            const ImU32 gold = IM_COL32(255, 222, 0, 255);
+            fill(red);
+            star(x + w * 0.22f, y + h * 0.50f, h * 0.24f, 0.0f, gold);
+            star(x + w * 0.42f, y + h * 0.20f, h * 0.08f, 0.35f, gold);
+            star(x + w * 0.50f, y + h * 0.38f, h * 0.08f, 0.35f, gold);
+            star(x + w * 0.50f, y + h * 0.62f, h * 0.08f, 0.35f, gold);
+            star(x + w * 0.42f, y + h * 0.80f, h * 0.08f, 0.35f, gold);
+            break;
+        }
+        case Lang::Kk: { // sky-blue field, gold sun and hoist ornament band
+            const ImU32 sky = IM_COL32(0, 175, 186, 255);
+            const ImU32 gold = IM_COL32(254, 197, 12, 255);
+            fill(sky);
+            // National ornament: vertical band with two inset lines at the hoist.
+            dl->AddRectFilled(ImVec2(x + w * 0.10f, y), ImVec2(x + w * 0.24f, y + h), gold);
+            dl->AddRectFilled(ImVec2(x + w * 0.135f, y), ImVec2(x + w * 0.155f, y + h), sky);
+            dl->AddRectFilled(ImVec2(x + w * 0.185f, y), ImVec2(x + w * 0.205f, y + h), sky);
+            // Sun with short rays.
+            const float cx = x + w * 0.60f, cy = y + h * 0.50f;
+            const float rSun = h * 0.17f;
+            for (int i = 0; i < 12; ++i) {
+                const float ang = kPi * 2.0f * (float)i / 12.0f;
+                dl->AddLine(ImVec2(cx + std::cos(ang) * rSun, cy + std::sin(ang) * rSun),
+                            ImVec2(cx + std::cos(ang) * rSun * 1.55f, cy + std::sin(ang) * rSun * 1.55f), gold, 1.0f);
+            }
+            dl->AddCircleFilled(ImVec2(cx, cy), rSun, gold);
+            break;
+        }
+        default:
+            fill(IM_COL32(128, 128, 128, 255));
+            break;
+    }
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(0, 0, 0, 70), radius, 0, 1.0f);
 }
 
 ImVec2 UI::valuePillSize(LogicVal value, bool compact, float scale) const {

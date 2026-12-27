@@ -1,4 +1,5 @@
 #include "gds_reader.h"
+#include "i18n.h"
 
 #include "clipper2/clipper.h"
 
@@ -168,11 +169,11 @@ Affine referenceTransform(const RawReference& ref, const Point& origin) {
 bool vectorizePath(const PendingElement& element, int layer, int datatype, std::vector<Polygon>& out,
                    std::string& warning) {
     if (element.width == 0) {
-        warning = "PATH с нулевой шириной пропущен";
+        warning = tr("PATH с нулевой шириной пропущен");
         return false;
     }
     if (element.xy.size() < 2) {
-        warning = "PATH содержит менее двух точек и пропущен";
+        warning = tr("PATH содержит менее двух точек и пропущен");
         return false;
     }
     std::vector<Point> points = element.xy;
@@ -211,7 +212,7 @@ bool vectorizePath(const PendingElement& element, int layer, int datatype, std::
         }
         default:
             endType = EndType::Butt;
-            warning = "неизвестный PATHTYPE, использованы прямые концы";
+            warning = tr("неизвестный PATHTYPE, использованы прямые концы");
             break;
     }
 
@@ -225,11 +226,11 @@ bool vectorizePath(const PendingElement& element, int layer, int datatype, std::
         result = InflatePaths(Paths64{path}, std::abs((double)element.width) * 0.5, JoinType::Miter, endType,
                               2.0, 0.25);
     } catch (...) {
-        warning = "ошибка преобразования PATH";
+        warning = tr("ошибка преобразования PATH");
         return false;
     }
     if (result.empty()) {
-        warning = "PATH не дал геометрии";
+        warning = tr("PATH не дал геометрии");
         return false;
     }
     for (const Path64& outline : result) {
@@ -264,14 +265,14 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
 
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        error = "не удалось открыть GDS-файл";
+        error = tr("не удалось открыть GDS-файл");
         return false;
     }
     stream.seekg(0, std::ios::end);
     const std::streamoff fileSize = stream.tellg();
     stream.seekg(0, std::ios::beg);
     if (fileSize <= 0) {
-        error = "пустой GDS-файл";
+        error = tr("пустой GDS-файл");
         return false;
     }
 
@@ -304,7 +305,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
         const size_t size = payload.size();
         auto need = [&](size_t bytes, const char* what) -> bool {
             if (size < bytes) {
-                error = std::string("обрыв записи GDS: ") + what;
+                error = std::string(tr("обрыв записи GDS: ")) + what;
                 return false;
             }
             return true;
@@ -331,7 +332,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
             }
             case 0x06: // STRNAME
                 if (currentCell == std::numeric_limits<size_t>::max()) {
-                    error = "STRNAME вне структуры";
+                    error = tr("STRNAME вне структуры");
                     return false;
                 }
                 cells[currentCell].name = readString(data, size);
@@ -349,11 +350,11 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
             case 0x2D:
             case 0x15: {
                 if (currentCell == std::numeric_limits<size_t>::max()) {
-                    error = "элемент GDS вне структуры";
+                    error = tr("элемент GDS вне структуры");
                     return false;
                 }
                 if (elementOpen) {
-                    error = "предыдущий элемент GDS не закрыт ENDEL";
+                    error = tr("предыдущий элемент GDS не закрыт ENDEL");
                     return false;
                 }
                 element = PendingElement{};
@@ -416,7 +417,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
             case 0x10: { // XY
                 if (!elementOpen) break;
                 if (size % 8 != 0) {
-                    error = "неверная длина записи XY";
+                    error = tr("неверная длина записи XY");
                     return false;
                 }
                 const size_t count = size / 8;
@@ -429,7 +430,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
             }
             case 0x11: { // ENDEL
                 if (!elementOpen) {
-                    error = "ENDEL без открытого элемента";
+                    error = tr("ENDEL без открытого элемента");
                     return false;
                 }
                 RawCell& cell = cells[currentCell];
@@ -441,7 +442,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                         polygon.points = element.xy;
                         addPolygon(polygon);
                     } else {
-                        library.warnings.push_back("BOUNDARY с числом точек < 3 пропущен");
+                        library.warnings.push_back(tr("BOUNDARY с числом точек < 3 пропущен"));
                     }
                 } else if (element.kind == ElementKind::Box) {
                     if (element.xy.size() >= 2) {
@@ -459,7 +460,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                         polygon.points = {{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}};
                         addPolygon(polygon);
                     } else {
-                        library.warnings.push_back("BOX без координат пропущен");
+                        library.warnings.push_back(tr("BOX без координат пропущен"));
                     }
                 } else if (element.kind == ElementKind::Path) {
                     std::string warning;
@@ -478,7 +479,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                     }
                 } else if (element.kind == ElementKind::Sref || element.kind == ElementKind::Aref) {
                     if (element.name.empty() || element.xy.empty()) {
-                        library.warnings.push_back("SREF/AREF без имени структуры или координат пропущен");
+                        library.warnings.push_back(tr("SREF/AREF без имени структуры или координат пропущен"));
                     } else {
                         RawReference ref;
                         ref.cellName = element.name;
@@ -490,7 +491,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                         ref.rows = element.rows;
                         ref.xy = element.xy;
                         if (ref.isArray && !element.hasColRow) {
-                            library.warnings.push_back("AREF без COLROW; использован массив 1×1");
+                            library.warnings.push_back(tr("AREF без COLROW; использован массив 1×1"));
                             ref.columns = ref.rows = 1;
                         }
                         cell.references.push_back(std::move(ref));
@@ -512,21 +513,21 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
         }
         if (seenEndLib) break;
     }
-    if (!seenEndLib) library.warnings.push_back("ENDLIB не найден");
-    if (!seenUnits) library.warnings.push_back("UNITS не найден; принята база 1 нм");
+    if (!seenEndLib) library.warnings.push_back(tr("ENDLIB не найден"));
+    if (!seenUnits) library.warnings.push_back(tr("UNITS не найден; принята база 1 нм"));
     if (!error.empty()) return false;
 
     if (cells.empty()) {
-        error = "в GDS-файле нет структур";
+        error = tr("в GDS-файле нет структур");
         return false;
     }
     for (const RawCell& cell : cells) {
         if (cell.name.empty()) {
-            error = "структура GDS без имени";
+            error = tr("структура GDS без имени");
             return false;
         }
         if (!cellByName.emplace(cell.name, &cell - cells.data()).second) {
-            error = "повторяющееся имя структуры: " + cell.name;
+            error = tr("повторяющееся имя структуры: ") + cell.name;
             return false;
         }
     }
@@ -539,7 +540,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
     for (const RawCell& cell : cells) {
         for (const RawReference& ref : cell.references) {
             if (cellByName.find(ref.cellName) == cellByName.end()) {
-                error = "ссылка на отсутствующую структуру: " + ref.cellName + " (в " + cell.name + ")";
+                error = tr("ссылка на отсутствующую структуру: ") + ref.cellName + tr(" (в ") + cell.name + ")";
                 return false;
             }
             referenced.insert(ref.cellName);
@@ -550,14 +551,14 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
         if (!referenced.count(cell.name)) topCandidates.push_back(&cell);
     }
     if (topCandidates.empty()) {
-        error = "не найдена верхняя структура (возможен цикл ссылок)";
+        error = tr("не найдена верхняя структура (возможен цикл ссылок)");
         return false;
     }
     const RawCell* top = nullptr;
     if (!options.cellName.empty()) {
         auto it = cellByName.find(options.cellName);
         if (it == cellByName.end()) {
-            error = "структура не найдена: " + options.cellName;
+            error = tr("структура не найдена: ") + options.cellName;
             return false;
         }
         top = &cells[it->second];
@@ -573,7 +574,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                 if (candidate->polygons.size() > top->polygons.size()) top = candidate;
             }
         }
-        library.warnings.push_back("выбрана верхняя структура: " + top->name);
+        library.warnings.push_back(tr("выбрана верхняя структура: ") + top->name);
     }
     library.topCell = top->name;
 
@@ -585,11 +586,11 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
     std::function<bool(const RawCell&, const Affine&)> flatten;
     flatten = [&](const RawCell& cell, const Affine& parent) -> bool {
         if (stack.size() > 64) {
-            error = "слишком глубокая иерархия ссылок GDS";
+            error = tr("слишком глубокая иерархия ссылок GDS");
             return false;
         }
         if (!stack.insert(cell.name).second) {
-            error = "циклическая ссылка на структуру: " + cell.name;
+            error = tr("циклическая ссылка на структуру: ") + cell.name;
             return false;
         }
         for (const Polygon& polygon : cell.polygons) {
@@ -610,17 +611,17 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
         for (const RawReference& ref : cell.references) {
             auto it = cellByName.find(ref.cellName);
             if (it == cellByName.end()) {
-                error = "ссылка на отсутствующую структуру: " + ref.cellName;
+                error = tr("ссылка на отсутствующую структуру: ") + ref.cellName;
                 return false;
             }
             const RawCell& child = cells[it->second];
             if (ref.isArray) {
                 if (ref.xy.size() < 3) {
-                    error = "AREF должен содержать три координаты";
+                    error = tr("AREF должен содержать три координаты");
                     return false;
                 }
                 if (ref.columns < 1 || ref.rows < 1) {
-                    error = "AREF с неверным COLROW";
+                    error = tr("AREF с неверным COLROW");
                     return false;
                 }
                 const double cols = (double)ref.columns;
@@ -631,7 +632,7 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                 for (int row = 0; row < ref.rows; ++row) {
                     for (int col = 0; col < ref.columns; ++col) {
                         if (++instanceCount > maxInstances) {
-                            error = "слишком много экземпляров AREF";
+                            error = tr("слишком много экземпляров AREF");
                             return false;
                         }
                         const Point thisOrigin{origin.x + colStep.x * col + rowStep.x * row,
@@ -642,11 +643,11 @@ bool load(const std::filesystem::path& path, Library& library, const LoadOptions
                 }
             } else {
                 if (ref.xy.empty()) {
-                    error = "SREF без координат";
+                    error = tr("SREF без координат");
                     return false;
                 }
                 if (++instanceCount > maxInstances) {
-                    error = "слишком много экземпляров SREF";
+                    error = tr("слишком много экземпляров SREF");
                     return false;
                 }
                 const Affine childAffine = compose(parent, referenceTransform(ref, ref.xy[0]));

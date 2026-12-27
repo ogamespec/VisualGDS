@@ -46,6 +46,11 @@ target_compile_features(clipper2 PUBLIC cxx_std_17)
 add_executable(VisualGDS
   src/main.cpp
   src/app.cpp
+  src/i18n.cpp
+  src/i18n_tables.cpp
+  src/i18n_tables_ui1.cpp
+  src/i18n_tables_ui2.cpp
+  src/i18n_tables_engine.cpp
   src/ui_core.cpp
   src/ui_components.cpp
   src/ui_layouts.cpp
@@ -79,6 +84,11 @@ add_custom_command(TARGET VisualGDS POST_BUILD
 add_executable(VisualGDSCoreTest
   src/test_core.cpp
   src/app.cpp
+  src/i18n.cpp
+  src/i18n_tables.cpp
+  src/i18n_tables_ui1.cpp
+  src/i18n_tables_ui2.cpp
+  src/i18n_tables_engine.cpp
   src/gds.cpp
   src/gds_keyhole.cpp
   src/gds_reader.cpp
@@ -99,6 +109,11 @@ endif()
 add_executable(VisualGDSConvert
   src/convert_main.cpp
   src/gds.cpp
+  src/i18n.cpp
+  src/i18n_tables.cpp
+  src/i18n_tables_ui1.cpp
+  src/i18n_tables_ui2.cpp
+  src/i18n_tables_engine.cpp
   src/gds_keyhole.cpp
   src/gds_reader.cpp
   src/pixel_raster.cpp
@@ -113,6 +128,11 @@ endif()
 add_executable(VisualGDSExtract
   src/extract_main.cpp
   src/gds_reader.cpp
+  src/i18n.cpp
+  src/i18n_tables.cpp
+  src/i18n_tables_ui1.cpp
+  src/i18n_tables_ui2.cpp
+  src/i18n_tables_engine.cpp
   src/netlist_extract.cpp
   src/polygon_raster.cpp
 )

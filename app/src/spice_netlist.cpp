@@ -1,4 +1,5 @@
 #include "spice_netlist.h"
+#include "i18n.h"
 
 #include <algorithm>
 #include <cctype>
@@ -95,8 +96,8 @@ bool Netlist::parse(const std::string& text, std::string& error) {
             continue;
         }
         if (tokens.size() < 6) {
-            warnings.push_back("строка " + std::to_string((int)i + 1) + ": карта «" + firstToken +
-                               "» пропущена — меньше шести полей");
+            warnings.push_back(trf("строка %d: карта «%s» пропущена — меньше шести полей",
+                                   (int)i + 1, firstToken.c_str()));
             continue;
         }
         Device device;
@@ -110,7 +111,7 @@ bool Netlist::parse(const std::string& text, std::string& error) {
         devices.push_back(std::move(device));
     }
     if (devices.empty()) {
-        error = "в файле не найдено MOSFET-карт (строки M…)";
+        error = tr("в файле не найдено MOSFET-карт (строки M…)");
         return false;
     }
     return true;
@@ -119,7 +120,7 @@ bool Netlist::parse(const std::string& text, std::string& error) {
 bool Netlist::load(const std::filesystem::path& path, std::string& error) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        error = "не удалось открыть файл " + path.string();
+        error = trf("не удалось открыть файл %s", path.string().c_str());
         return false;
     }
     std::ostringstream buffer;
@@ -158,8 +159,8 @@ int Binding::autoBindById() {
         const long id = std::strtol(digits.c_str(), nullptr, 10);
         if (id < 1 || (size_t)id >= deviceToExternal_.size()) continue;
         if (deviceToExternal_[(size_t)id] != -1) {
-            comparison_.notes.push_back("M" + digits + " уже привязано, внешнее «" + name +
-                                        "» осталось без привязки");
+            comparison_.notes.push_back(trf("M%s уже привязано, внешнее «%s» осталось без привязки",
+                                            digits.c_str(), name.c_str()));
             continue;
         }
         deviceToExternal_[(size_t)id] = (int)e;
@@ -321,8 +322,9 @@ void Binding::refresh() {
             (device.type == "nmos" && externalPmos && !externalNmos)) {
             ++comparison_.typeMismatches;
             if (comparison_.typeMismatches <= 5) {
-                comparison_.notes.push_back("тип: " + deviceName(deviceId) + " («" + external.model +
-                                            "») не совпадает с извлечённым " + device.type);
+                comparison_.notes.push_back(trf("тип: %s («%s») не совпадает с извлечённым %s",
+                                                deviceName(deviceId).c_str(), external.model.c_str(),
+                                                device.type.c_str()));
             }
         }
         const bool pairMatches = (nameIs(device.drain, external.drain) && nameIs(device.source, external.source)) ||
@@ -330,10 +332,12 @@ void Binding::refresh() {
         if (!nameIs(device.gate, external.gate) || !pairMatches) {
             ++comparison_.wiringMismatches;
             if (comparison_.wiringMismatches <= 5) {
-                comparison_.notes.push_back("расхождение выводов: " + deviceName(deviceId) + " — внешние D/G/S «" +
-                                            external.drain + " " + external.gate + " " + external.source +
-                                            "», извлечённые D/G/S «" + netName(device.drain) + " " +
-                                            netName(device.gate) + " " + netName(device.source) + "»");
+                comparison_.notes.push_back(trf("расхождение выводов: %s — внешние D/G/S «%s %s %s», "
+                                                "извлечённые D/G/S «%s %s %s»",
+                                                deviceName(deviceId).c_str(), external.drain.c_str(),
+                                                external.gate.c_str(), external.source.c_str(),
+                                                netName(device.drain).c_str(), netName(device.gate).c_str(),
+                                                netName(device.source).c_str()));
             }
         }
     }
@@ -342,16 +346,16 @@ void Binding::refresh() {
         if (value == 0) ++comparison_.unboundExternal;
     }
     if (!spice->warnings.empty()) {
-        comparison_.notes.push_back("пропущено карт MOSFET: " + std::to_string(spice->warnings.size()) +
-                                    " (подробно в предупреждениях загрузки)");
+        comparison_.notes.push_back(trf("пропущено карт MOSFET: %d (подробно в предупреждениях загрузки)",
+                                        (int)spice->warnings.size()));
     }
     if (spice->subcktCount > 0) {
-        comparison_.notes.push_back("в файле есть .SUBCKT/.ENDS (" + std::to_string(spice->subcktCount) +
-                                    ") — имена могут повторяться между блоками");
+        comparison_.notes.push_back(trf("в файле есть .SUBCKT/.ENDS (%d) — имена могут повторяться между блоками",
+                                        spice->subcktCount));
     }
     if (spice->otherCards > 0) {
-        comparison_.notes.push_back("карт не-MOSFET элементов: " + std::to_string(spice->otherCards) +
-                                    " (учитываются только транзисторы)");
+        comparison_.notes.push_back(trf("карт не-MOSFET элементов: %d (учитываются только транзисторы)",
+                                        spice->otherCards));
     }
 }
 

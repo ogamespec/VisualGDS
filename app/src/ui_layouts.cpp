@@ -32,7 +32,7 @@ void addNextMonitor(App& app) {
     for (auto& s : app.signals) {
         if (!s.monitored && s.canMonitor) {
             s.monitored = true;
-            app.showToast("Сигнал " + s.name + " добавлен в монитор");
+            app.showToast(trf("Сигнал %s добавлен в монитор", s.name.c_str()));
             return;
         }
     }
@@ -46,7 +46,7 @@ void cycleMultiplier(App& app) {
 
 std::string monitoredCountText(const App& app) {
     const int n = (int)app.monitoredSignals().size();
-    return std::to_string(n) + (n == 1 ? " сигнал" : (n >= 2 && n <= 4 ? " сигнала" : " сигналов"));
+    return trf("%d %s", n, n == 1 ? tr("сигнал") : (n >= 2 && n <= 4 ? tr("сигнала") : tr("сигналов")));
 }
 
 } // namespace
@@ -131,7 +131,7 @@ void layoutCockpit(UI& ui) {
         ui.textAligned(avatar, "АК", th.ink2, 10, true, 0.5f, 0.5f);
         rx = avatar.x - 8.0f;
 
-        const std::string agentsLabel = "Агенты " + std::to_string(app.activeTaskCount());
+        const std::string agentsLabel = trf("Агенты %d", app.activeTaskCount());
         const float agentsW = 92.0f;
         if (ui.button({rx - agentsW, topCY - 15.0f, agentsW, 30.0f}, agentsLabel.c_str(), ButtonStyle::Agent, Icon::Bot, true, 11, true)) {
             app.modal = ModalKind::Agents;
@@ -197,13 +197,13 @@ void layoutCockpit(UI& ui) {
 
         // Status pill.
         char stepTxt[32];
-        std::snprintf(stepTxt, sizeof(stepTxt), "Шаг %d", app.step);
+        std::snprintf(stepTxt, sizeof(stepTxt), trFmt("Шаг %d"), app.step);
         const char* st1 = stepTxt;
         const char* st2 = app.settled ? "схема устоялась" : "не устоялась";
         char c1[32];
-        std::snprintf(c1, sizeof(c1), "%d изменений", app.lastChanges);
+        std::snprintf(c1, sizeof(c1), trFmt("%d изменений"), app.lastChanges);
         char c2[32];
-        std::snprintf(c2, sizeof(c2), "%d конфликтов", app.conflicts);
+        std::snprintf(c2, sizeof(c2), trFmt("%d конфликтов"), app.conflicts);
         const float statusW = 27.0f + ui.measure(st1, 11, true).x + 16.0f + ui.measure(st2, 11, false).x +
                               16.0f + ui.measure(c1, 10, false).x + 16.0f + ui.measure(c2, 10, false).x + 15.0f;
         const Rect status{x, toolCY - 14.0f, statusW, 28.0f};
@@ -323,7 +323,7 @@ void layoutCockpit(UI& ui) {
             int vc = 0;
             for (bool v : app.layerVisible) if (v) ++vc;
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "Показано %d из 7 слоёв", vc);
+            std::snprintf(buf, sizeof(buf), trFmt("Показано %d из 7 слоёв"), vc);
             textRightMid(ui, centerX + centerW - 100.0f, cy, buf, th.dim, 10, false);
         }
         if (ui.button({centerX + centerW - 88.0f, cy - 13.0f, 76.0f, 26.0f}, "Вписать", ButtonStyle::Default, Icon::Target, true, 10, true)) {
@@ -343,7 +343,7 @@ void layoutCockpit(UI& ui) {
         ui.text(dockX + 14.0f, tabCY - 9.0f, "Объект", th.ink, 12, true);
         ui.lineH(dockX + 14.0f, dockX + 14.0f + ui.measure("Объект", 12, true).x, y + tabH - 1.0f, th.accent, 2.0f);
         textMid(ui, dockX + 72.0f, tabCY, "Связи", th.muted, 12, false);
-        const std::string agentsTab = "Агенты " + std::to_string(app.activeTaskCount());
+        const std::string agentsTab = trf("Агенты %d", app.activeTaskCount());
         textMid(ui, dockX + 126.0f, tabCY, agentsTab.c_str(), th.muted, 12, false);
         if (ui.hit({dockX + 122.0f, y, 90.0f, tabH}, true)) app.modal = ModalKind::Agents;
         y += tabH + 12.0f;
@@ -369,7 +369,7 @@ void layoutCockpit(UI& ui) {
             y += 24.0f;
             ui.valuePill(ImVec2(x + 12.0f, y + 10.0f), gate, false, 1.0f);
             char gateLine[96];
-            std::snprintf(gateLine, sizeof(gateLine), "затвор /D0 = %s, канал %s", open ? "1" : "0", open ? "проводит" : "не проводит");
+            std::snprintf(gateLine, sizeof(gateLine), trFmt("затвор /D0 = %s, канал %s"), open ? "1" : "0", open ? tr("проводит") : tr("не проводит"));
             textMid(ui, x + 32.0f, y + 10.0f, gateLine, th.muted, 10, false);
             y += 28.0f;
             ui.lineH(x, x + contentW, y, th.lineSoft, 1.0f);
@@ -442,7 +442,7 @@ void layoutCockpit(UI& ui) {
         ui.dl->AddCircleFilled(ImVec2(agentRect.x + 13.0f, agentRect.y + 17.0f), 3.0f, th.accent);
         textMid(ui, agentRect.x + 22.0f, agentRect.y + 17.0f, "Локальная очередь агентов", th.agentFg, 10, false);
         ui.icon(Icon::ArrowRight, {agentRect.right() - 25.0f, agentRect.y + 10.0f, 12.0f, 12.0f}, th.agentFg, 1.4f);
-        const std::string queueTitle = "Очередь агентов · " + std::to_string(app.activeTaskCount());
+        const std::string queueTitle = trf("Очередь агентов · %d", app.activeTaskCount());
         ui.text(agentRect.x + 11.0f, agentRect.y + 31.0f, queueTitle.c_str(), th.ink, 11, true);
         const AgentTask* firstWork = nullptr;
         const AgentTask* firstQueue = nullptr;
@@ -533,7 +533,7 @@ void layoutFlow(UI& ui) {
             app.modal = ModalKind::Wizard;
         }
         rx -= 116.0f + 8.0f;
-        const std::string online = "Агенты " + std::to_string(app.activeTaskCount());
+        const std::string online = trf("Агенты %d", app.activeTaskCount());
         if (ui.button({rx - 104.0f, topCY - 17.0f, 104.0f, 34.0f}, online.c_str(), ButtonStyle::Agent, Icon::Bot, true, 11, true)) {
             app.modal = ModalKind::Agents;
         }
@@ -561,11 +561,11 @@ void layoutFlow(UI& ui) {
         ui.text(contentX, textY, subtitle, th.muted, 10, false);
 
         char stepTxt[32];
-        std::snprintf(stepTxt, sizeof(stepTxt), "Шаг %d", app.step);
+        std::snprintf(stepTxt, sizeof(stepTxt), trFmt("Шаг %d"), app.step);
         const char* st1 = stepTxt;
         const char* st2 = app.settled ? "схема устоялась" : "не устоялась";
         char c2[32];
-        std::snprintf(c2, sizeof(c2), "%d конфликтов", app.conflicts);
+        std::snprintf(c2, sizeof(c2), trFmt("%d конфликтов"), app.conflicts);
         const float statusW = 30.0f + ui.measure(st1, 10, true).x + 14.0f + ui.measure(st2, 10, false).x +
                               14.0f + ui.measure(c2, 10, false).x + 13.0f;
         const float resetW = 34.0f, stepW = 64.0f, runW = 78.0f, stopW = 68.0f, speedW = 36.0f;
@@ -877,7 +877,7 @@ void layoutStudio(UI& ui) {
             app.modal = ModalKind::Settings;
         }
         rx -= 108.0f + 8.0f;
-        const std::string agents = "Агенты " + std::to_string(app.activeTaskCount());
+        const std::string agents = trf("Агенты %d", app.activeTaskCount());
         if (ui.button({rx - 92.0f, topCY - 16.0f, 92.0f, 32.0f}, agents.c_str(), ButtonStyle::Agent, Icon::Bot, true, 10, true)) {
             app.modal = ModalKind::Agents;
         }

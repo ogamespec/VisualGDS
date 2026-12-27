@@ -100,6 +100,7 @@ struct ProjectInfo {
 };
 
 struct Settings {
+    int language = 0; // i18n Lang index; 0 = English (the default)
     int layout = 0;
     bool showLogic = true;
     bool showGrid = true;

@@ -1,5 +1,6 @@
 #include "netlist_extract.h"
 #include "polygon_raster.h"
+#include "i18n.h"
 
 #include <algorithm>
 #include <array>
@@ -79,7 +80,7 @@ bool labelComponents(const std::vector<uint8_t>& mask, int width, int height, La
     for (uint32_t start = 0; start < (uint32_t)pixelCount; ++start) {
         if (!mask[start] || out.labels[start] != 0) continue;
         if (nextId > 65535u) {
-            error = "слишком много связных областей для 16-битных меток; увеличьте шаг растра";
+            error = tr("слишком много связных областей для 16-битных меток; увеличьте шаг растра");
             return false;
         }
         queue.clear();
@@ -181,7 +182,7 @@ void sortUnique(std::vector<uint16_t>& values) {
 }
 
 void addAssumption(Extraction& extraction, const std::string& text) {
-    extraction.assumptions.push_back(text);
+    extraction.assumptions.push_back(tr(text.c_str()));
 }
 
 } // namespace
@@ -196,11 +197,11 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     extraction.layers = options.layers;
     extraction.nmPerPixel = options.nmPerPixel;
     if (!(options.nmPerPixel > 0.0)) {
-        error = "недопустимый шаг растра";
+        error = tr("недопустимый шаг растра");
         return false;
     }
     if (!(library.dbuMeters > 0.0)) {
-        error = "не удалось определить базу данных GDS (UNITS)";
+        error = tr("не удалось определить базу данных GDS (UNITS)");
         return false;
     }
     const double dbuToNm = library.dbuMeters * 1e9;
@@ -215,8 +216,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         issue.severity = severity;
         issue.category = category;
         (void)location;
-        issue.message = message;
-        issue.hint = hint;
+        issue.message = tr(message.c_str());
+        issue.hint = tr(hint.c_str());
         issue.layerA = layerA;
         issue.layerB = layerB;
         issue.gdsUm = gds;
@@ -243,8 +244,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     }
     if (!library.texts.empty()) {
         addIssueNoLocation(Issue::Severity::Info, "text_labels_unmapped",
-                           "В GDS найдено TEXT-элементов: " + std::to_string(library.texts.size()) +
-                               "; они пока не используются для имён цепей и портов.",
+                           trf("В GDS найдено TEXT-элементов: %d; они пока не используются для имён цепей и портов.",
+                               (int)library.texts.size()),
                            "Для автоматического именования цепей потребуется слой текстовых меток.");
     }
 
@@ -298,25 +299,25 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     const bool hasPockets = layerPolygonCounts[1] > 0 && polygonsOn(layers.pockets) != nullptr;
 
     if (!hasDiffusion || !hasPoly) {
-        error = "не найдены обязательные слои: ";
-        if (!hasDiffusion) error += "diffusion (слой " + std::to_string(layers.diffusion) + ") ";
-        if (!hasPoly) error += "poly (слой " + std::to_string(layers.poly) + ")";
+        error = tr("не найдены обязательные слои: ");
+        if (!hasDiffusion) error += trf("diffusion (слой %d) ", layers.diffusion);
+        if (!hasPoly) error += trf("poly (слой %d)", layers.poly);
         return false;
     }
     if (!hasMetal) {
         addIssueNoLocation(Issue::Severity::Error, "layer_missing",
-                           "Не найдены полигоны metal (слой " + std::to_string(layers.metal) +
-                               "). Межсоединения через металл не будут извлечены.",
+                           trf("Не найдены полигоны metal (слой %d). Межсоединения через металл не будут извлечены.",
+                               layers.metal),
                            "Проверьте соответствие номеров слоёв в GDS.", layers.metal);
     }
     if (!hasVias) {
         addIssueNoLocation(Issue::Severity::Error, "layer_missing",
-                           "Не найдены полигоны vias (слой " + std::to_string(layers.via) +
-                               "). Связи между слоями не будут извлечены.",
+                           trf("Не найдены полигоны vias (слой %d). Связи между слоями не будут извлечены.",
+                               layers.via),
                            "Проверьте соответствие номеров слоёв в GDS.", layers.via);
     }
 
-    addAssumption(extraction, "Шаг растра при извлечении: " + std::to_string(options.nmPerPixel) + " нм/пиксель.");
+    addAssumption(extraction, trf("Шаг растра при извлечении: %g нм/пиксель.", options.nmPerPixel));
     addAssumption(extraction,
                   hasPockets ? (options.wellMode == WellMode::PmosInside
                                     ? "Диффузия внутри pockets считается pMOS, снаружи — nMOS."
@@ -357,7 +358,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         }
     }
     if (!(maxXnm >= minXnm) || !(maxYnm >= minYnm)) {
-        error = "не удалось вычислить границы слоёв";
+        error = tr("не удалось вычислить границы слоёв");
         return false;
     }
     const double scale = options.nmPerPixel;
@@ -368,15 +369,15 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     const double widthValue = std::ceil((maxXnm - grid.originXnm) / scale) + 1.0;
     const double heightValue = std::ceil((grid.originYnm - minYnm) / scale) + 1.0;
     if (!(widthValue > 0.0) || !(heightValue > 0.0) || widthValue > 200000.0 || heightValue > 200000.0) {
-        error = "слишком большой растровый холст; увеличьте шаг растра";
+        error = tr("слишком большой растровый холст; увеличьте шаг растра");
         return false;
     }
     grid.width = (int)widthValue;
     grid.height = (int)heightValue;
     const size_t pixelCount = (size_t)grid.width * (size_t)grid.height;
     if (pixelCount > options.maxRasterPixels) {
-        error = "растровый холст " + std::to_string(grid.width) + "×" + std::to_string(grid.height) +
-                " превышает лимит; увеличьте шаг растра (--nm-per-px)";
+        error = trf("растровый холст %d×%d превышает лимит; увеличьте шаг растра (--nm-per-px)", grid.width,
+                    grid.height);
         return false;
     }
     extraction.rasterWidth = grid.width;
@@ -600,7 +601,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         auto issueLocation = [&]() {
             char buffer[160];
             const BBox gds = rasterToGds(viaStats, grid);
-            std::snprintf(buffer, sizeof(buffer), "via #%d, GDS bbox %.3f..%.3f × %.3f..%.3f мкм",
+            std::snprintf(buffer, sizeof(buffer), trFmt("via #%d, GDS bbox %.3f..%.3f × %.3f..%.3f мкм"),
                           v, gds.x0, gds.x1, gds.y0, gds.y1);
             return std::string(buffer);
         };
@@ -783,7 +784,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         auto channelLocation = [&]() {
             char buffer[160];
             const BBox gds = rasterToGds(stats, grid);
-            std::snprintf(buffer, sizeof(buffer), "канал #%d, GDS bbox %.3f..%.3f × %.3f..%.3f мкм",
+            std::snprintf(buffer, sizeof(buffer), trFmt("канал #%d, GDS bbox %.3f..%.3f × %.3f..%.3f мкм"),
                           c, gds.x0, gds.x1, gds.y0, gds.y1);
             return std::string(buffer);
         };
@@ -812,8 +813,8 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         }
         if (neighbors.size() != 2) {
             addIssue(Issue::Severity::Error, "channel_terminal_count",
-                     "Поликремний пересекает diffusion, но число областей diffusion по сторонам канала = " +
-                         std::to_string(neighbors.size()) + " вместо 2.",
+                     trf("Поликремний пересекает diffusion, но число областей diffusion по сторонам канала = %d вместо 2.",
+                         (int)neighbors.size()),
                      "Проверьте, что poly полностью пересекает diffusion и образует два независимых "
                      "истока/стока; возможны лишние пересечения или разрыв маски.",
                      layers.diffusion, layers.poly, channelLocation(), true,
@@ -918,8 +919,9 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         net.isolated = net.terminalCount == 0 && net.gateCount == 0 && net.tapCount == 0;
         if (powerAware && rootVdd[(size_t)root] && rootGnd[(size_t)root]) {
             addIssueNoLocation(Issue::Severity::Error, "vdd_gnd_short",
-                               "Цепь " + net.name + " одновременно соединена с шинами VDD и GND "
-                               "(рельсы datatype 1/2 или цветные vias обоих цветов).",
+                               trf("Цепь %s одновременно соединена с шинами VDD и GND "
+                                   "(рельсы datatype 1/2 или цветные vias обоих цветов).",
+                                   net.name.c_str()),
                                "Проверьте металл и vias: перекрытие шин питания замыкает питание.",
                                layers.metal, layers.via);
         }
@@ -1043,7 +1045,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
         if (temp.sourceDrainTied) {
             ++sourceDrainTieCount;
             char buffer[160];
-            std::snprintf(buffer, sizeof(buffer), "устройство #%d, канал #%d, bbox %.3f..%.3f × %.3f..%.3f мкм",
+            std::snprintf(buffer, sizeof(buffer), trFmt("устройство #%d, канал #%d, bbox %.3f..%.3f × %.3f..%.3f мкм"),
                           device.id, temp.channel, device.bboxUm.x0, device.bboxUm.x1,
                           device.bboxUm.y0, device.bboxUm.y1);
             addIssue(Issue::Severity::Warning, "device_source_drain_tied",
@@ -1064,60 +1066,60 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     sortUnique(tapActiveLabels);
     if (buriedViaCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "buried_contacts",
-                           "Распознано buried-контактов: " + std::to_string(buriedViaCount) +
-                               " (затронуто каналов: " + std::to_string(buriedChannelList.size()) +
-                               "). Они трактуются как соединение poly-diffusion, а не как транзисторы.",
+                           trf("Распознано buried-контактов: %d (затронуто каналов: %d). Они трактуются как "
+                               "соединение poly-diffusion, а не как транзисторы.",
+                               buriedViaCount, (int)buriedChannelList.size()),
                            "Если логика схемы требует наоборот, проверьте слой vias и геометрию канала.");
     }
     if (metalContactCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "metal_contacts",
-                           "Metal-контактов: " + std::to_string(metalContactCount) + ".",
+                           trf("Metal-контактов: %d.", metalContactCount),
                            "");
     }
     if (tapDiffusionCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "diffusion_taps",
-                           "Контактов только к diffusion: " + std::to_string(tapDiffusionCount) +
-                               (powerTapCount > 0
-                                    ? " (из них питание по цвету/рельсу: " + std::to_string(powerTapCount) +
-                                          "). Нейтральные считаются substrate/well-ties и цепи не меняют."
-                                    : ". Они считаются substrate/well-ties и не подключаются к цепи."),
+                           powerTapCount > 0
+                               ? trf("Контактов только к diffusion: %d (из них питание по цвету/рельсу: %d). "
+                                     "Нейтральные считаются substrate/well-ties и цепи не меняют.",
+                                     tapDiffusionCount, powerTapCount)
+                               : trf("Контактов только к diffusion: %d. Они считаются substrate/well-ties и не "
+                                     "подключаются к цепи.",
+                                     tapDiffusionCount),
                            "Проверьте, не отсутствуют ли metal/poly на этих контактах.");
     }
     if (polyDiffContactCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "poly_diffusion_contacts",
-                           "Контактов poly-diffusion без metal: " + std::to_string(polyDiffContactCount) + ".",
+                           trf("Контактов poly-diffusion без metal: %d.", polyDiffContactCount),
                            "Они включены в нетлист как соединение poly-diffusion.");
     }
     if (gateTieCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "gate_tied_devices",
-                           "Транзисторов с затвором, соединённым с истоком или стоком: " +
-                               std::to_string(gateTieCount) +
-                               ". Они помечены в нетлисте как depletionCandidate и могут быть "
-                               "обеднёнными нагрузками или MOS-конденсаторами.",
+                           trf("Транзисторов с затвором, соединённым с истоком или стоком: %d. Они помечены в "
+                               "нетлисте как depletionCandidate и могут быть обеднёнными нагрузками или "
+                               "MOS-конденсаторами.",
+                               gateTieCount),
                            "Для точного моделирования нужен слой имплантации/порогов.");
     }
     if (depletionCandidateCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "depletion_candidates",
-                           "Кандидатов в depletion-транзисторы: " + std::to_string(depletionCandidateCount) + ".",
+                           trf("Кандидатов в depletion-транзисторы: %d.", depletionCandidateCount),
                            "Тип транзистора по геометрии не определяется; проверьте слой имплантации.");
     }
     if (depletionPullupCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "depletion_pullups",
-                           "Depletion-подтяжек: " + std::to_string(depletionPullupCount) +
-                               " — каналы у конца диффузии, где затвор связан со стоком через "
-                               "buried-контакт. Исток на области diffusion, сток на сети затвора; "
+                           trf("Depletion-подтяжек: %d — каналы у конца диффузии, где затвор связан со стоком "
+                               "через buried-контакт. Исток на области diffusion, сток на сети затвора; "
                                "работают как резисторы подтяжки.",
+                               depletionPullupCount),
                            "Записаны как gate-tied устройства (NMOS_DEP в SPICE).");
     }
     int powerNetCount = 0;
     for (const Net& net : extraction.nets) if (net.power != PowerRole::None) ++powerNetCount;
     if (powerNetCount > 0) {
         addIssueNoLocation(Issue::Severity::Info, "power_nets",
-                           "Цепей питания: " + std::to_string(powerNetCount) +
-                               " (VDD: " + std::to_string(vddNamed) + ", GND: " + std::to_string(gndNamed) +
-                               "); транзисторов с истоком на шине: " +
-                               std::to_string(extraction.counts.powerSources) +
-                               ". Источник ориентирован на сторону питания.",
+                           trf("Цепей питания: %d (VDD: %d, GND: %d); транзисторов с истоком на шине: %d. "
+                               "Источник ориентирован на сторону питания.",
+                               powerNetCount, vddNamed, gndNamed, extraction.counts.powerSources),
                            "Имена назначены по datatype 1/2 (рельсы metal) и цвету виасов "
                            "(красный = VDD, зелёный = GND).");
     } else {
@@ -1131,8 +1133,7 @@ bool extract(const gdsio::Library& library, const Options& options, Extraction& 
     for (const Net& net : extraction.nets) if (net.isolated) ++isolatedNetCount;
     if (isolatedNetCount > 0) {
         addIssueNoLocation(Issue::Severity::Warning, "isolated_nets",
-                           "Изолированных проводящих компонент без транзисторов: " +
-                               std::to_string(isolatedNetCount) + ".",
+                           trf("Изолированных проводящих компонент без транзисторов: %d.", isolatedNetCount),
                            "Это могут быть dummy-fill, шины питания или незавершённые соединения; "
                            "проверьте нетлист.");
     }
@@ -1185,9 +1186,9 @@ const char* severityJson(Issue::Severity severity) {
 
 const char* severityRussian(Issue::Severity severity) {
     switch (severity) {
-        case Issue::Severity::Error: return "ОШИБКА";
-        case Issue::Severity::Warning: return "ПРЕДУПРЕЖДЕНИЕ";
-        default: return "ПРИМЕЧАНИЕ";
+        case Issue::Severity::Error: return tr("ОШИБКА");
+        case Issue::Severity::Warning: return tr("ПРЕДУПРЕЖДЕНИЕ");
+        default: return tr("ПРИМЕЧАНИЕ");
     }
 }
 
@@ -1242,7 +1243,7 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
                       std::string& error) {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
-        error = "не удалось открыть для записи " + path.string();
+        error = trf("не удалось открыть для записи %s", path.string().c_str());
         return false;
     }
     const std::vector<const Net*> candidates = largestNets(extraction);
@@ -1341,7 +1342,7 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
     out << "  ]\n";
     out << "}\n";
     if (!out) {
-        error = "ошибка записи " + path.string();
+        error = trf("ошибка записи %s", path.string().c_str());
         return false;
     }
     return true;
@@ -1350,7 +1351,7 @@ bool writeNetlistJson(const Extraction& extraction, const std::filesystem::path&
 bool writeSpice(const Extraction& extraction, const std::filesystem::path& path, std::string& error) {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
-        error = "не удалось открыть для записи " + path.string();
+        error = trf("не удалось открыть для записи %s", path.string().c_str());
         return false;
     }
     int gateTied = 0;
@@ -1386,7 +1387,7 @@ bool writeSpice(const Extraction& extraction, const std::filesystem::path& path,
             << " " << netNameById(device.source) << " " << device.bulk << " " << model << "\n";
     }
     if (!out) {
-        error = "ошибка записи " + path.string();
+        error = trf("ошибка записи %s", path.string().c_str());
         return false;
     }
     return true;
@@ -1396,40 +1397,40 @@ bool writeIssuesText(const Extraction& extraction, const std::filesystem::path& 
                      std::string& error) {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
-        error = "не удалось открыть для записи " + path.string();
+        error = trf("не удалось открыть для записи %s", path.string().c_str());
         return false;
     }
     const std::vector<size_t> order = orderedIssueIndices(extraction);
-    out << "VisualGDS — проблемные места извлечения нетлиста\n";
-    out << "Исходный GDS: " << (extraction.sourcePath.empty() ? "<не указан>" : extraction.sourcePath) << "\n";
-    out << "Ячейка: " << extraction.cellName << "\n";
-    out << "Сетка растра: " << formatFixed(extraction.nmPerPixel) << " нм/пиксель; размер "
+    out << tr("VisualGDS — проблемные места извлечения нетлиста\n");
+    out << tr("Исходный GDS: ") << (extraction.sourcePath.empty() ? tr("<не указан>") : extraction.sourcePath) << "\n";
+    out << tr("Ячейка: ") << extraction.cellName << "\n";
+    out << tr("Сетка растра: ") << formatFixed(extraction.nmPerPixel) << tr(" нм/пиксель; размер ")
         << extraction.rasterWidth << "×" << extraction.rasterHeight << " px\n";
-    out << "Слои: " << layerLabel(extraction.layers.diffusion, extraction.layers)
+    out << tr("Слои: ") << layerLabel(extraction.layers.diffusion, extraction.layers)
         << ", " << layerLabel(extraction.layers.pockets, extraction.layers)
         << ", " << layerLabel(extraction.layers.poly, extraction.layers)
         << ", " << layerLabel(extraction.layers.metal, extraction.layers)
         << ", " << layerLabel(extraction.layers.via, extraction.layers) << "\n";
-    out << "Исходные PNG по соглашению имён: *_diffusion.png → 1, *_pockets.png → 2, "
-           "*_poly.png → 4, *_metal.png → 5, *_vias.png/*_vias_buried.png → 6.\n";
-    out << "Транзисторы: " << extraction.counts.transistors
+    out << tr("Исходные PNG по соглашению имён: *_diffusion.png → 1, *_pockets.png → 2, "
+           "*_poly.png → 4, *_metal.png → 5, *_vias.png/*_vias_buried.png → 6.\n");
+    out << tr("Транзисторы: ") << extraction.counts.transistors
         << " (nMOS " << extraction.counts.nmos << ", pMOS " << extraction.counts.pmos
-        << "); цепи: " << extraction.counts.nets << "\n";
-    out << "Ошибки: " << extraction.counts.errors
-        << "; предупреждения: " << extraction.counts.warnings
-        << "; примечания: " << extraction.counts.infos << "\n\n";
-    out << "Координаты ниже — в GDS, мкм (bbox: x0..x1, y0..y1).\n";
-    out << "Растровые координаты, px — пиксели сетки извлечения, а не исходного PNG.\n";
-    out << "Для GDS из VisualGDSConvert с 1 px = 0.1 мкм: x_px = x_мкм × 10, строка PNG = H − y_мкм × 10.\n";
-    out << "Для исправления: поправьте указанные области на исходных масках и заново\n";
-    out << "сконвертируйте их в GDS (например, VisualGDSConvert).\n\n";
+        << tr("); цепи: ") << extraction.counts.nets << "\n";
+    out << tr("Ошибки: ") << extraction.counts.errors
+        << tr("; предупреждения: ") << extraction.counts.warnings
+        << tr("; примечания: ") << extraction.counts.infos << "\n\n";
+    out << tr("Координаты ниже — в GDS, мкм (bbox: x0..x1, y0..y1).\n");
+    out << tr("Растровые координаты, px — пиксели сетки извлечения, а не исходного PNG.\n");
+    out << tr("Для GDS из VisualGDSConvert с 1 px = 0.1 мкм: x_px = x_мкм × 10, строка PNG = H − y_мкм × 10.\n");
+    out << tr("Для исправления: поправьте указанные области на исходных масках и заново\n");
+    out << tr("сконвертируйте их в GDS (например, VisualGDSConvert).\n\n");
 
     const std::vector<const Net*> candidates = largestNets(extraction);
     if (!candidates.empty()) {
-        out << "Крупнейшие цепи (для ручного назначения VDD/VSS/портов):\n";
+        out << tr("Крупнейшие цепи (для ручного назначения VDD/VSS/портов):\n");
         for (const Net* net : candidates) {
-            out << "  " << net->name << ": терминалов " << net->terminalCount
-                << ", затворов " << net->gateCount << ", taps " << net->tapCount << "\n";
+            out << "  " << net->name << tr(": терминалов ") << net->terminalCount
+                << tr(", затворов ") << net->gateCount << tr(", taps ") << net->tapCount << "\n";
         }
         out << "\n";
     }
@@ -1446,9 +1447,9 @@ bool writeIssuesText(const Extraction& extraction, const std::filesystem::path& 
             ++index;
             out << "[" << prefix << index << "] " << issue.category << "\n";
             out << "    " << issue.message << "\n";
-            if (!issue.hint.empty()) out << "    Подсказка: " << issue.hint << "\n";
+            if (!issue.hint.empty()) out << tr("    Подсказка: ") << issue.hint << "\n";
             if (issue.layerA >= 0 || issue.layerB >= 0) {
-                out << "    Слои: ";
+                out << tr("    Слои: ");
                 if (issue.layerA >= 0) out << layerLabel(issue.layerA, extraction.layers);
                 if (issue.layerA >= 0 && issue.layerB >= 0) out << " / ";
                 if (issue.layerB >= 0) out << layerLabel(issue.layerB, extraction.layers);
@@ -1479,7 +1480,7 @@ bool writeIssuesText(const Extraction& extraction, const std::filesystem::path& 
         out << "\n";
     }
     if (!out) {
-        error = "ошибка записи " + path.string();
+        error = trf("ошибка записи %s", path.string().c_str());
         return false;
     }
     return true;
@@ -1489,7 +1490,7 @@ bool writeIssuesJson(const Extraction& extraction, const std::filesystem::path& 
                      std::string& error) {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
-        error = "не удалось открыть для записи " + path.string();
+        error = trf("не удалось открыть для записи %s", path.string().c_str());
         return false;
     }
     const std::vector<size_t> order = orderedIssueIndices(extraction);
@@ -1540,7 +1541,7 @@ bool writeIssuesJson(const Extraction& extraction, const std::filesystem::path& 
     out << "  ]\n";
     out << "}\n";
     if (!out) {
-        error = "ошибка записи " + path.string();
+        error = trf("ошибка записи %s", path.string().c_str());
         return false;
     }
     return true;
@@ -1553,7 +1554,7 @@ bool writeOutputs(const Extraction& extraction, const std::filesystem::path& bas
     error.clear();
     paths = OutputPaths{};
     if (basePath.empty()) {
-        error = "не задан путь для выходных файлов";
+        error = tr("не задан путь для выходных файлов");
         return false;
     }
     const std::filesystem::path parent = basePath.parent_path();
@@ -1561,7 +1562,7 @@ bool writeOutputs(const Extraction& extraction, const std::filesystem::path& bas
         std::error_code ec;
         std::filesystem::create_directories(parent, ec);
         if (ec) {
-            error = "не удалось создать каталог " + parent.string();
+            error = trf("не удалось создать каталог %s", parent.string().c_str());
             return false;
         }
     }

@@ -122,7 +122,7 @@ bool openGdsProjectFromDialog(UI& ui) {
         return false;
     }
     app.modal = ModalKind::None;
-    app.showToast("GDS открыт: " + app.project.fileName);
+    app.showToast(trf("GDS открыт: %s", app.project.fileName.c_str()));
     return true;
 }
 
@@ -849,9 +849,9 @@ void drawGdsCanvas(UI& ui, Rect body) {
             if (pickedNet > 0 && pickedNet <= (int)app.gdsExtraction.nets.size()) {
                 const std::string& extractionName = app.gdsExtraction.nets[(size_t)pickedNet - 1u].name;
                 const std::string display = app.netlistNetLabel(pickedNet);
-                std::string tip = "Цепь " + display;
+                std::string tip = trf("Цепь %s", display.c_str());
                 if (!equalsIgnoreCase(extractionName, display)) {
-                    tip += " (извл. " + extractionName + ")";
+                    tip += trf(" (извл. %s)", extractionName.c_str());
                 }
                 const float tipH = 22.0f;
                 const float tipW = ui.measure(tip.c_str(), 8, true).x + 16.0f;
@@ -928,7 +928,7 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
     const char* countLabel = nullptr;
     char countBuffer[48];
     {
-        std::snprintf(countBuffer, sizeof(countBuffer), "%d транз. · %d цепей", ex.counts.transistors, ex.counts.nets);
+        std::snprintf(countBuffer, sizeof(countBuffer), trFmt("%d транз. · %d цепей"), ex.counts.transistors, ex.counts.nets);
         countLabel = countBuffer;
     }
     const Rect chevron{x1 - 28.0f, y + 1.0f, 28.0f, 24.0f};
@@ -1043,7 +1043,7 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
             }
             char bboxBuffer[128] = "";
             if (device.bboxUm.valid) {
-                std::snprintf(bboxBuffer, sizeof(bboxBuffer), "bbox %.2f..%.2f × %.2f..%.2f мкм",
+                std::snprintf(bboxBuffer, sizeof(bboxBuffer), trFmt("bbox %.2f..%.2f × %.2f..%.2f мкм"),
                               device.bboxUm.x0, device.bboxUm.x1, device.bboxUm.y0, device.bboxUm.y1);
             }
             ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 16.0f), true);
@@ -1098,19 +1098,19 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
         } else {
             const netlist::Net& net = ex.nets[(size_t)app.gdsSelectedNet - 1u];
             const std::string label = app.netlistNetLabel(net.id);
-            std::string title = "Цепь " + label;
+            std::string title = trf("Цепь %s", label.c_str());
             if (app.spiceLoaded && !app.spiceBinding.netName(net.id).empty() &&
                 !equalsIgnoreCase(app.spiceBinding.netName(net.id), net.name)) {
-                title += " (извл. " + net.name + ")";
+                title += trf(" (извл. %s)", net.name.c_str());
             }
             ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 18.0f), true);
             ui.text(card.x + 12.0f, cy, title.c_str(), th.ink, 11, true);
             ui.dl->PopClipRect();
             cy += 24.0f;
             char statsBuffer[96];
-            std::snprintf(statsBuffer, sizeof(statsBuffer), "%d терминалов · %d затворов · %d tap%s",
+            std::snprintf(statsBuffer, sizeof(statsBuffer), trFmt("%d терминалов · %d затворов · %d tap%s"),
                           net.terminalCount, net.gateCount, net.tapCount,
-                          net.runs.empty() ? "" : " · геометрия есть");
+                          net.runs.empty() ? "" : tr(" · геометрия есть"));
             ui.dl->PushClipRect(ImVec2(card.x + 12.0f, cy), ImVec2(card.right() - 12.0f, cy + 16.0f), true);
             ui.text(card.x + 12.0f, cy, statsBuffer, th.muted, 9, false);
             ui.dl->PopClipRect();
@@ -1165,7 +1165,7 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
             if (!app.loadSpiceForExtraction(path)) {
                 app.showToast(app.spiceError.empty() ? "SPICE не загружен" : app.spiceError);
             } else {
-                app.showToast("SPICE загружен: " + app.spiceSourceName);
+                app.showToast(trf("SPICE загружен: %s", app.spiceSourceName.c_str()));
             }
         }
     }
@@ -1183,7 +1183,7 @@ float drawGdsNetlistPanel(UI& ui, float sidebarW, float startY) {
     } else if (app.spiceLoaded) {
         const spice::Comparison& comparison = app.spiceBinding.comparison();
         char summaryBuffer[160];
-        std::snprintf(summaryBuffer, sizeof(summaryBuffer), "%s: привязано %d/%d · имён %d · конфликтов %d · расхождений %d",
+        std::snprintf(summaryBuffer, sizeof(summaryBuffer), trFmt("%s: привязано %d/%d · имён %d · конфликтов %d · расхождений %d"),
                       app.spiceSourceName.c_str(), comparison.matched, (int)app.spiceNetlist.devices.size(),
                       comparison.adoptedNets, (int)comparison.conflicts.size(), comparison.wiringMismatches);
         ui.dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + 30.0f), true);
@@ -1224,10 +1224,10 @@ float drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
         ++locatedCounts[3];
     }
     std::string labels[4] = {
-        "Ошибки " + std::to_string(locatedCounts[0]),
-        "Предупреждения " + std::to_string(locatedCounts[1]),
-        "Примечания " + std::to_string(locatedCounts[2]),
-        "Все " + std::to_string(locatedCounts[3]),
+        trf("Ошибки %d", locatedCounts[0]),
+        trf("Предупреждения %d", locatedCounts[1]),
+        trf("Примечания %d", locatedCounts[2]),
+        trf("Все %d", locatedCounts[3]),
     };
     const float filterGap = 6.0f;
     const float filterW = (x1 - x0 - filterGap) * 0.5f;
@@ -1282,7 +1282,7 @@ float drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
     }
     char countBuffer[64];
     if (issues.empty()) {
-        std::snprintf(countBuffer, sizeof(countBuffer), "нет с координатами");
+        std::snprintf(countBuffer, sizeof(countBuffer), trFmt("нет с координатами"));
     } else if (position >= 0) {
         std::snprintf(countBuffer, sizeof(countBuffer), "%d / %d", position + 1, (int)issues.size());
     } else {
@@ -1331,7 +1331,7 @@ float drawGdsIssuesPanel(UI& ui, float sidebarW, float startY) {
         ui.text(panel.x + 10.0f, panel.y + 31.0f, issue.message.c_str(), th.muted, 9, false);
         ui.dl->PopClipRect();
         char bboxBuffer[160];
-        std::snprintf(bboxBuffer, sizeof(bboxBuffer), "bbox x=%.2f..%.2f, y=%.2f..%.2f мкм",
+        std::snprintf(bboxBuffer, sizeof(bboxBuffer), trFmt("bbox x=%.2f..%.2f, y=%.2f..%.2f мкм"),
                       issue.gdsUm.x0, issue.gdsUm.x1, issue.gdsUm.y0, issue.gdsUm.y1);
         ui.dl->PushClipRect(ImVec2(panel.x + 10.0f, panel.y + 49.0f),
                             ImVec2(panel.right() - 10.0f, panel.y + 65.0f), true);
@@ -1396,16 +1396,16 @@ float drawGdsSidebarContent(UI& ui, float sidebarW, float startY, bool showExtra
     drawGdsInfoRow(ui, y, infoX, infoRight, "Файл", app.project.fileName, th.ink2);
     drawGdsInfoRow(ui, y, infoX, infoRight, "Ячейка", app.project.cellName, th.ink2);
     char dimensions[96];
-    std::snprintf(dimensions, sizeof(dimensions), "%.2f × %.2f мкм", app.project.widthUm, app.project.heightUm);
+    std::snprintf(dimensions, sizeof(dimensions), trFmt("%.2f × %.2f мкм"), app.project.widthUm, app.project.heightUm);
     drawGdsInfoRow(ui, y, infoX, infoRight, "Размер", dimensions, th.ink2);
     drawGdsInfoRow(ui, y, infoX, infoRight, "Полигонов", std::to_string(app.project.polygons), th.ink2);
     drawGdsInfoRow(ui, y, infoX, infoRight, "Слоёв в GDS", std::to_string(app.project.layerCount), th.ink2);
     char baseBuffer[64];
     const double baseNm = app.project.dbuMeters * 1e9;
-    std::snprintf(baseBuffer, sizeof(baseBuffer), "%.4g нм", baseNm);
+    std::snprintf(baseBuffer, sizeof(baseBuffer), trFmt("%.4g нм"), baseNm);
     drawGdsInfoRow(ui, y, infoX, infoRight, "База", baseBuffer, th.ink2);
     if (app.project.ignoredLayerCount > 0) {
-        std::string ignored = "не показаны: " + app.project.ignoredLayers;
+        std::string ignored = trf("не показаны: %s", app.project.ignoredLayers.c_str());
         drawGdsInfoRow(ui, y, infoX, infoRight, "Прочие слои", ignored, th.chipAmberFg);
     }
 
@@ -1510,7 +1510,7 @@ void drawGdsSimulation(UI& ui) {
     std::snprintf(vddBuffer, sizeof(vddBuffer), vdd > 0 ? "N%d" : "—", vdd);
     std::snprintf(vssBuffer, sizeof(vssBuffer), vss > 0 ? "N%d" : "—", vss);
     char metaBuffer[256];
-    std::snprintf(metaBuffer, sizeof(metaBuffer), "Симуляция нетлиста · VDD %s · VSS %s · %d транзисторов",
+    std::snprintf(metaBuffer, sizeof(metaBuffer), trFmt("Симуляция нетлиста · VDD %s · VSS %s · %d транзисторов"),
                   vddBuffer, vssBuffer, app.gdsExtraction.counts.transistors);
     textMid(ui, fileNameX, topH * 0.5f + 11.0f, metaBuffer, th.dim, 9, false);
     ui.dl->PopClipRect();
@@ -1583,11 +1583,11 @@ void drawGdsSimulation(UI& ui) {
     const float statusW = std::max(10.0f, rightX - 12.0f - statusX);
     ui.dl->PushClipRect(ImVec2(statusX, topH + 4.0f), ImVec2(statusX + statusW, contentTop - 4.0f), true);
     char line1[128];
-    std::snprintf(line1, sizeof(line1), "Шаг %d · итераций: %d · %s", app.step, stats.iterations,
-                  stats.settled ? "сошлось" : "не сошлось");
+    std::snprintf(line1, sizeof(line1), trFmt("Шаг %d · итераций: %d · %s"), app.step, stats.iterations,
+                  stats.settled ? tr("сошлось") : tr("не сошлось"));
     ui.text(statusX, topH + 5.0f, line1, stats.settled ? th.ink : th.chipAmberFg, 10, true);
     char line2[192];
-    std::snprintf(line2, sizeof(line2), "1: %d · 0: %d · Z: %d · изменений %d · конфликтов %d · вкл. %d",
+    std::snprintf(line2, sizeof(line2), trFmt("1: %d · 0: %d · Z: %d · изменений %d · конфликтов %d · вкл. %d"),
                   stats.high, stats.low, stats.highZ, stats.changes, stats.conflicts, stats.onDevices);
     ui.text(statusX, topH + 23.0f, line2, stats.conflicts > 0 ? th.chipCoralFg : th.muted, 9, false);
     ui.dl->PopClipRect();
@@ -1639,7 +1639,7 @@ void drawGdsViewer(UI& ui) {
     ui.dl->PushClipRect(ImVec2(fileNameX, 8.0f), ImVec2(buttonsStart - 14.0f, topH - 8.0f), true);
     textMid(ui, fileNameX, topH * 0.5f - 10.0f, app.project.fileName.c_str(), th.ink, 15, true);
     char metaBuffer[256];
-    std::snprintf(metaBuffer, sizeof(metaBuffer), "GDSII · %s · %d полигонов · %d слоёв",
+    std::snprintf(metaBuffer, sizeof(metaBuffer), trFmt("GDSII · %s · %d полигонов · %d слоёв"),
                   app.project.cellName.c_str(), app.project.polygons, app.project.layerCount);
     textMid(ui, fileNameX, topH * 0.5f + 11.0f, metaBuffer, th.dim, 9, false);
     ui.dl->PopClipRect();

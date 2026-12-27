@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include "gds.h"
+#include "i18n.h"
 
 #include <SDL3/SDL.h>
 
@@ -146,6 +147,7 @@ void App::init(const std::filesystem::path& dataDirectory) {
     std::filesystem::create_directories(dataDir, ec);
     std::filesystem::create_directories(exportDir, ec);
     loadSettings();
+    i18nSetLang(static_cast<Lang>(std::clamp(settings.language, 0, langCount() - 1)));
     seedContent();
     for (int i = 0; i < (int)kLayers.size(); ++i) layerVisible[i] = kLayers[i].visibleByDefault;
     loadQueue();
@@ -241,10 +243,10 @@ void App::closeProject() {
 
 std::string App::windowTitle() const {
     if (project.mode == ProjectMode::Gds && !project.fileName.empty()) {
-        if (netSimActive && gdsSimScreen) return "VisualGDS — " + project.fileName + " (симуляция)";
+        if (netSimActive && gdsSimScreen) return "VisualGDS — " + project.fileName + " (" + tr("симуляция") + ")";
         return "VisualGDS — " + project.fileName;
     }
-    if (project.mode == ProjectMode::Demo) return "VisualGDS — SM83 (демо)";
+    if (project.mode == ProjectMode::Demo) return "VisualGDS — SM83 (" + std::string(tr("демо")) + ")";
     return "VisualGDS";
 }
 
@@ -259,27 +261,27 @@ void App::seedContent() {
         s.monitored = monitored;
         signals.push_back(std::move(s));
     };
-    add("clk", "CLK", "такт", 0xFFC857, true);
-    add("reset", "RESET", "сброс", 0x9FB3C8, false);
-    add("a15", "A15", "адрес", 0x5CB8FF, true);
-    add("rd", "/RD", "чтение", 0xFF6FB5, true);
-    add("db0", "DB0", "данные", 0x44E3A1, true);
-    add("nmi", "NMI", "вход", 0xB7A1FF, true);
-    add("d0", "/D0", "затвор", 0xF2C66D, false);
-    add("q0", "Q0", "регистр", 0x7CD7FF, false);
+    add("clk", "CLK", tr("такт"), 0xFFC857, true);
+    add("reset", "RESET", tr("сброс"), 0x9FB3C8, false);
+    add("a15", "A15", tr("адрес"), 0x5CB8FF, true);
+    add("rd", "/RD", tr("чтение"), 0xFF6FB5, true);
+    add("db0", "DB0", tr("данные"), 0x44E3A1, true);
+    add("nmi", "NMI", tr("вход"), 0xB7A1FF, true);
+    add("d0", "/D0", tr("затвор"), 0xF2C66D, false);
+    add("q0", "Q0", tr("регистр"), 0x7CD7FF, false);
 
     rules = {
-        {"clk", "CLK", "генератор", "Меандр · период 2 шага · 50%", true, 0, 1, 2, 0},
-        {"reset", "RESET", "уровень", "Снять 1 → 0, удерживать 1 шаг", true, 4, 1, 1, 0},
-        {"pa", "PA[7:0]", "шина", "Установить значение 0x42", true, 12, 1, 1, 0x42},
-        {"nmi", "NMI", "импульс", "Активный 0 · длительность 1 шаг", true, 43, 1, 1, 0},
+        {"clk", "CLK", tr("генератор"), tr("Меандр · период 2 шага · 50%"), true, 0, 1, 2, 0},
+        {"reset", "RESET", tr("уровень"), tr("Снять 1 → 0, удерживать 1 шаг"), true, 4, 1, 1, 0},
+        {"pa", "PA[7:0]", tr("шина"), tr("Установить значение 0x42"), true, 12, 1, 1, 0x42},
+        {"nmi", "NMI", tr("импульс"), tr("Активный 0 · длительность 1 шаг"), true, 43, 1, 1, 0},
     };
 
     tasks = {
-        {1042, "Разметить слой vias в ROM", "VDD/GND по цвету: 24 зелёных, 6 красных. Проверить пересечения с m1.", "work", "agent-sm83-01", "14:32", "vias", "ROM · X 4 820 · Y 1 940"},
-        {1041, "Проверить карманы в блоке ALU", "Сверить p-карманы с диффузией по периметру, отметить спорные участки.", "queue", "—", "14:18", "pockets", "ALU · 31 фигура"},
-        {1040, "Уточнить метку module5", "Найти границу модуля и предложить имя для слоя подсветки.", "queue", "—", "14:05", "modules", "module5 · регион"},
-        {1039, "Сверить 3via-переходы", "Отчёт: 118 переходов, 0 разрывов, 2 кандидата на ручную проверку.", "done", "agent-sm83-01", "13:48", "vias", "отчёт · 118 переходов"},
+        {1042, tr("Разметить слой vias в ROM"), tr("VDD/GND по цвету: 24 зелёных, 6 красных. Проверить пересечения с m1."), "work", "agent-sm83-01", "14:32", "vias", "ROM · X 4 820 · Y 1 940"},
+        {1041, tr("Проверить карманы в блоке ALU"), tr("Сверить p-карманы с диффузией по периметру, отметить спорные участки."), "queue", "—", "14:18", "pockets", "ALU · 31 фигура"},
+        {1040, tr("Уточнить метку module5"), tr("Найти границу модуля и предложить имя для слоя подсветки."), "queue", "—", "14:05", "modules", "module5 · регион"},
+        {1039, tr("Сверить 3via-переходы"), tr("Отчёт: 118 переходов, 0 разрывов, 2 кандидата на ручную проверку."), "done", "agent-sm83-01", "13:48", "vias", "отчёт · 118 переходов"},
     };
     nextTaskId = 1043;
 }
@@ -295,6 +297,7 @@ void App::loadSettings() {
         const std::string key = trimCopy(line.substr(0, pos));
         const std::string value = trimCopy(line.substr(pos + 1));
         if (key == "layout") settings.layout = std::clamp(std::atoi(value.c_str()), 0, 2);
+        else if (key == "language") settings.language = langFromCode(value.c_str());
         else if (key == "showLogic") settings.showLogic = readBool(value);
         else if (key == "showGrid") settings.showGrid = readBool(value);
         else if (key == "autoScrollWaves") settings.autoScrollWaves = readBool(value);
@@ -313,6 +316,7 @@ void App::saveSettings() const {
     std::ofstream out(dataDir / "settings.ini");
     if (!out) return;
     out << "layout=" << (int)layout << '\n';
+    out << "language=" << langMeta(settings.language).code << '\n';
     out << "showLogic=" << (settings.showLogic ? 1 : 0) << '\n';
     out << "showGrid=" << (settings.showGrid ? 1 : 0) << '\n';
     out << "autoScrollWaves=" << (settings.autoScrollWaves ? 1 : 0) << '\n';
@@ -399,10 +403,10 @@ const ScenarioRule* App::rule(const std::string& id) const {
 
 void App::resetScenario() {
     rules = {
-        {"clk", "CLK", "генератор", "Меандр · период 2 шага · 50%", true, 0, 1, 2, 0},
-        {"reset", "RESET", "уровень", "Снять 1 → 0, удерживать 1 шаг", true, 4, 1, 1, 0},
-        {"pa", "PA[7:0]", "шина", "Установить значение 0x42", true, 12, 1, 1, 0x42},
-        {"nmi", "NMI", "импульс", "Активный 0 · длительность 1 шаг", true, 43, 1, 1, 0},
+        {"clk", "CLK", tr("генератор"), tr("Меандр · период 2 шага · 50%"), true, 0, 1, 2, 0},
+        {"reset", "RESET", tr("уровень"), tr("Снять 1 → 0, удерживать 1 шаг"), true, 4, 1, 1, 0},
+        {"pa", "PA[7:0]", tr("шина"), tr("Установить значение 0x42"), true, 12, 1, 1, 0x42},
+        {"nmi", "NMI", tr("импульс"), tr("Активный 0 · длительность 1 шаг"), true, 43, 1, 1, 0},
     };
 }
 
@@ -410,23 +414,23 @@ void App::refreshScenarioDescriptions() {
     auto pluralSteps = [](int n) -> const char* {
         const int mod100 = n % 100;
         const int mod10 = n % 10;
-        if (mod100 >= 11 && mod100 <= 14) return "шагов";
-        if (mod10 == 1) return "шаг";
-        if (mod10 >= 2 && mod10 <= 4) return "шага";
-        return "шагов";
+        if (mod100 >= 11 && mod100 <= 14) return tr("шагов");
+        if (mod10 == 1) return tr("шаг");
+        if (mod10 >= 2 && mod10 <= 4) return tr("шага");
+        return tr("шагов");
     };
     for (auto& r : rules) {
         if (r.id == "clk") {
-            r.desc = "Меандр · период " + std::to_string(std::max(1, r.period)) + " " + pluralSteps(std::max(1, r.period)) + " · 50%";
+            r.desc = trf("Меандр · период %d %s · 50%", std::max(1, r.period), pluralSteps(std::max(1, r.period)));
         } else if (r.id == "reset") {
-            r.desc = "Снять 1 → 0 на шаге " + std::to_string(r.step);
+            r.desc = trf("Снять 1 → 0 на шаге %d", r.step);
         } else if (r.id == "pa") {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "Установить значение 0x%02X на шаге %d", r.value & 0xFF, r.step);
+            std::snprintf(buf, sizeof(buf), trFmt("Установить значение 0x%02X на шаге %d"), r.value & 0xFF, r.step);
             r.desc = buf;
         } else if (r.id == "nmi") {
-            r.desc = "Активный 0 · длительность " + std::to_string(std::max(1, r.duration)) + " " +
-                     pluralSteps(std::max(1, r.duration)) + " · шаг " + std::to_string(r.step);
+            r.desc = trf("Активный 0 · длительность %d %s · шаг %d", std::max(1, r.duration),
+                         pluralSteps(std::max(1, r.duration)), r.step);
         }
     }
 }
@@ -611,7 +615,7 @@ const char* App::objectName(LayoutMode mode) {
 }
 
 const char* App::objectRegion(LayoutMode mode) {
-    return mode == LayoutMode::Cockpit ? "Регистровый файл · ячейка Reg 1" : "Блок управления · module5";
+    return mode == LayoutMode::Cockpit ? tr("Регистровый файл · ячейка Reg 1") : tr("Блок управления · module5");
 }
 
 const char* App::objectCoords(LayoutMode mode) {
@@ -652,7 +656,7 @@ void App::addAgentNote() {
     if (lineEnd != std::string::npos) firstLine = firstLine.substr(0, lineEnd);
     firstLine = trimCopy(firstLine);
     if (firstLine.size() > 58) firstLine = firstLine.substr(0, 55) + "...";
-    task.title = firstLine.empty() ? "Заметка агенту" : firstLine;
+    task.title = firstLine.empty() ? tr("Заметка агенту") : firstLine;
     task.desc = squeeze(body);
     task.status = "queue";
     task.agent = "—";
@@ -953,18 +957,18 @@ void App::addNetlistAgentTask() {
     std::string desc;
     if (gdsSelectedDevice > 0) {
         const netlist::Device& device = gdsExtraction.devices[(size_t)gdsSelectedDevice - 1u];
-        title = "Нетлист: " + netlistDeviceLabel(device.id) + " (" + device.type + ")";
-        desc = "Транзистор " + netlistDeviceLabel(device.id) + ": затвор " + netlistNetLabel(device.gate) +
-               ", исток " + netlistNetLabel(device.source) + ", сток " + netlistNetLabel(device.drain) +
-               ". Контекст содержит точные координаты и файлы нетлиста.";
+        title = trf("Нетлист: %s (%s)", netlistDeviceLabel(device.id).c_str(), device.type.c_str());
+        desc = trf("Транзистор %s: затвор %s, исток %s, сток %s. Контекст содержит точные координаты и файлы нетлиста.",
+                   netlistDeviceLabel(device.id).c_str(), netlistNetLabel(device.gate).c_str(),
+                   netlistNetLabel(device.source).c_str(), netlistNetLabel(device.drain).c_str());
     } else if (gdsSelectedNet > 0) {
-        title = "Нетлист: цепь " + netlistNetLabel(gdsSelectedNet);
-        desc = "Цепь " + netlistNetLabel(gdsSelectedNet) + ": " +
-               std::to_string(gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].gateCount) + " затворов, " +
-               std::to_string(gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].terminalCount) + " терминалов.";
+        title = trf("Нетлист: цепь %s", netlistNetLabel(gdsSelectedNet).c_str());
+        desc = trf("Цепь %s: %d затворов, %d терминалов.", netlistNetLabel(gdsSelectedNet).c_str(),
+                   gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].gateCount,
+                   gdsExtraction.nets[(size_t)gdsSelectedNet - 1u].terminalCount);
     } else if (gdsSelectedIssue >= 0) {
         const netlist::Issue& issue = gdsExtraction.issues[(size_t)gdsSelectedIssue];
-        title = "Проблема: " + issue.category;
+        title = trf("Проблема: %s", issue.category.c_str());
         desc = issue.message;
     } else {
         return;
@@ -989,7 +993,7 @@ void App::setRunMultiplier(int value) {
 }
 
 void App::showToast(const std::string& text, float seconds) {
-    toast = text;
+    toast = tr(text.c_str());
     toastTimer = seconds;
 }
 
@@ -1201,14 +1205,14 @@ void App::applyWizardJobResult(const WizardJobResult& result) {
         wizardWarning = result.warning;
         wizardProgress = 1.0f;
         if (result.skipped > 0) {
-            showToast("GDS сохранён, но пропущено контуров: " + std::to_string(result.skipped));
+            showToast(trf("GDS сохранён, но пропущено контуров: %d", result.skipped));
         } else {
-            showToast("GDS сохранён: " + result.output.filename().string());
+            showToast(trf("GDS сохранён: %s", result.output.filename().string().c_str()));
         }
     } else {
         wizardDone = false;
-        wizardWarning = result.error.empty() ? "не удалось прочитать PNG" : result.error;
-        showToast("Не удалось конвертировать: " + wizardWarning);
+        wizardWarning = result.error.empty() ? tr("не удалось прочитать PNG") : result.error;
+        showToast(trf("Не удалось конвертировать: %s", wizardWarning.c_str()));
     }
 }
 
@@ -1249,7 +1253,7 @@ bool App::extractGds(const std::filesystem::path& path) {
     gdsio::LoadOptions loadOptions;
     std::string error;
     if (!gdsio::load(path, library, loadOptions, error)) {
-        gdsExtractionError = "Не удалось загрузить GDS: " + error;
+        gdsExtractionError = trf("Не удалось загрузить GDS: %s", error.c_str());
         modal = ModalKind::Netlist;
         showToast("GDS не загружен");
         return false;
@@ -1259,7 +1263,7 @@ bool App::extractGds(const std::filesystem::path& path) {
     options.sourcePath = gdsExtractionSource;
     netlist::Extraction extraction;
     if (!netlist::extract(library, options, extraction, error)) {
-        gdsExtractionError = "Не удалось извлечь нетлист: " + error;
+        gdsExtractionError = trf("Не удалось извлечь нетлист: %s", error.c_str());
         modal = ModalKind::Netlist;
         showToast("Извлечение нетлиста не выполнено");
         return false;
@@ -1270,7 +1274,7 @@ bool App::extractGds(const std::filesystem::path& path) {
     const std::filesystem::path basePath = exportDir / path.stem();
     netlist::OutputPaths outputs;
     if (!netlist::writeOutputs(extraction, basePath, outputs, error)) {
-        gdsExtractionError = "Не удалось записать результаты: " + error;
+        gdsExtractionError = trf("Не удалось записать результаты: %s", error.c_str());
         modal = ModalKind::Netlist;
         showToast("Не удалось записать нетлист");
         return false;
@@ -1298,9 +1302,9 @@ bool App::extractGds(const std::filesystem::path& path) {
     refreshNetlistMappingCandidates();
     modal = ModalKind::Netlist;
     if (gdsExtraction.counts.errors > 0) {
-        showToast("Нетлист извлечён; ошибок: " + std::to_string(gdsExtraction.counts.errors));
+        showToast(trf("Нетлист извлечён; ошибок: %d", gdsExtraction.counts.errors));
     } else {
-        showToast("Нетлист извлечён: " + std::to_string(gdsExtraction.counts.transistors) + " транзисторов");
+        showToast(trf("Нетлист извлечён: %d транзисторов", gdsExtraction.counts.transistors));
     }
     return true;
 }
@@ -1376,14 +1380,14 @@ void App::buildNetlistSignals() {
     auto netName = [](int net) {
         return net > 0 ? std::string("N") + std::to_string(net) : std::string("—");
     };
-    add("clk", "CLK · " + netName(netMapping.clkNet), "такт", 0xFFC857, netMapping.clkNet, true);
-    add("reset", "RESET · " + netName(netMapping.resetNet), "сброс", 0x9FB3C8, netMapping.resetNet, true);
-    add("nmi", "NMI · " + netName(netMapping.nmiNet), "вход", 0xB7A1FF, netMapping.nmiNet, true);
+    add("clk", "CLK · " + netName(netMapping.clkNet), tr("такт"), 0xFFC857, netMapping.clkNet, true);
+    add("reset", "RESET · " + netName(netMapping.resetNet), tr("сброс"), 0x9FB3C8, netMapping.resetNet, true);
+    add("nmi", "NMI · " + netName(netMapping.nmiNet), tr("вход"), 0xB7A1FF, netMapping.nmiNet, true);
     const uint32_t probeColors[5] = {0x5CB8FF, 0xFF6FB5, 0x44E3A1, 0xF2C66D, 0x7CD7FF};
     int probeIndex = 0;
     for (int net : netMapping.probeNets) {
         if (net <= 0) continue;
-        add("probe" + std::to_string(probeIndex), netName(net), "узел", probeColors[probeIndex % 5], net, true);
+        add("probe" + std::to_string(probeIndex), netName(net), tr("узел"), probeColors[probeIndex % 5], net, true);
         ++probeIndex;
     }
 }

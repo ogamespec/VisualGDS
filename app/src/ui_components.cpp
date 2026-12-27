@@ -26,7 +26,7 @@ void addNextMonitor(App& app) {
     for (auto& s : app.signals) {
         if (!s.monitored && s.canMonitor) {
             s.monitored = true;
-            app.showToast("Сигнал " + s.name + " добавлен в монитор");
+            app.showToast(trf("Сигнал %s добавлен в монитор", s.name.c_str()));
             return;
         }
     }
@@ -194,7 +194,7 @@ void drawWavesPanel(UI& ui, Rect body, int layout) {
         ui.text(body.x + 35.0f, headerCenterY - 9.0f, "Волны", th.ink, 12, true);
         const ImVec2 ts = ui.measure("Волны", 12, true);
         char count[64];
-        std::snprintf(count, sizeof(count), "%d сигналов", (int)monitored.size());
+        std::snprintf(count, sizeof(count), trFmt("%d сигналов"), (int)monitored.size());
         ui.text(body.x + 35.0f + ts.x + 10.0f, headerCenterY - 8.0f, count, th.dim, 10, false);
     } else {
         const Rect mark{body.x + 14.0f, headerCenterY - 13.0f, 26.0f, 26.0f};
@@ -203,7 +203,7 @@ void drawWavesPanel(UI& ui, Rect body, int layout) {
         ui.text(mark.right() + 9.0f, headerCenterY - 9.0f, "Волны", th.ink, 13, true);
         const ImVec2 ts = ui.measure("Волны", 13, true);
         char count[64];
-        std::snprintf(count, sizeof(count), "%d сигналов", (int)monitored.size());
+        std::snprintf(count, sizeof(count), trFmt("%d сигналов"), (int)monitored.size());
         ui.text(mark.right() + 9.0f + ts.x + 10.0f, headerCenterY - 8.0f, count, th.dim, 10, false);
     }
     const float btnW = layout == 2 ? 112.0f : 114.0f;
@@ -318,11 +318,11 @@ void drawWavesPanel(UI& ui, Rect body, int layout) {
         const float footY = body.bottom() - footerH;
         ui.lineH(body.x, body.right(), footY, th.lineSoft, 1.0f);
         char left[96];
-        std::snprintf(left, sizeof(left), "2-value · окно %d–%d", start, end);
+        std::snprintf(left, sizeof(left), trFmt("2-value · окно %d–%d"), start, end);
         ui.icon(Icon::Activity, {body.x + 12.0f, footY + 7.0f, 13.0f, 13.0f}, th.muted, 1.4f);
         ui.text(body.x + 31.0f, footY + 7.0f, left, th.muted, 9, false);
         char right[96];
-        std::snprintf(right, sizeof(right), "0 изменений · %d конфликтов", app.conflicts);
+        std::snprintf(right, sizeof(right), trFmt("0 изменений · %d конфликтов"), app.conflicts);
         const ImVec2 rs = ui.measure(right, 9, false);
         ui.text(body.right() - 12.0f - rs.x, footY + 7.0f, right, th.muted, 9, false);
     }
@@ -643,7 +643,7 @@ void drawCanvasBody(UI& ui, Rect body, int layout) {
         }
     }
     char stepText[96];
-    std::snprintf(stepText, sizeof(stepText), "Шаг %d · значения устоялись", app.step);
+    std::snprintf(stepText, sizeof(stepText), trFmt("Шаг %d · значения устоялись"), app.step);
     const ImVec2 stepSize = ui.measure(stepText, 10, true);
     const Rect stepPill{body.x + body.w * 0.5f - (stepSize.x + 36.0f) * 0.5f, body.bottom() - 44.0f, stepSize.x + 36.0f, 30.0f};
     glassPanel(ui, stepPill);

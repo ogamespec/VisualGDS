@@ -1,4 +1,5 @@
 #include "netlist_sim.h"
+#include "i18n.h"
 
 #include <algorithm>
 #include <limits>
@@ -258,15 +259,15 @@ bool Simulator::configure(const netlist::Extraction& extraction, const Mapping& 
     error.clear();
     const NetMetrics metrics = collectMetrics(extraction);
     if (metrics.count <= 0) {
-        error = "В нетлисте нет узлов.";
+        error = tr("В нетлисте нет узлов.");
         return false;
     }
     if (extraction.devices.empty()) {
-        error = "В нетлисте нет транзисторов.";
+        error = tr("В нетлисте нет транзисторов.");
         return false;
     }
     if (metrics.count > 5000000) {
-        error = "Слишком много узлов для симулятора.";
+        error = tr("Слишком много узлов для симулятора.");
         return false;
     }
 

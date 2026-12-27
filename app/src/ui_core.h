@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app.h"
+#include "i18n.h"
 #include "pixel_raster.h"
 
 #include "imgui.h"
@@ -275,6 +276,8 @@ ImU32 withAlpha(ImU32 color, float factor);
 ImU32 mixColor(ImU32 a, ImU32 b, float t);
 void applyImGuiTheme(const Theme& theme);
 void loadFonts(ImGuiIO& io, FontSet& fonts);
+// Paints a small procedural language flag (vector art in the Icon style).
+void drawFlag(ImDrawList* dl, Rect box, Lang lang, float radius = 2.0f);
 void drawToast(UI& ui);
 
 void drawWavesPanel(UI& ui, Rect body, int layout);

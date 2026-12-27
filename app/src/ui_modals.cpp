@@ -2,6 +2,7 @@
 
 #include "gds.h"
 #include "gds_reader.h"
+#include "i18n.h"
 
 #include <SDL3/SDL.h>
 
@@ -259,6 +260,30 @@ static void drawSettingsModal(UI& ui) {
         y += rowH;
         toggleRow(ui, {bodyX, y, colW, rowH}, "Подсказки на канве",
                   "Плавающие плашки с масштабом, координатами и легендой", app.settings.showHints);
+        y += rowH;
+
+        // Language picker: flag chips with self-names; applies immediately.
+        const float langY = y + 16.0f;
+        ui.text(bodyX, langY, "Язык интерфейса", th.ink, 13, true);
+        float langX = bodyX;
+        const int currentLang = std::clamp(app.settings.language, 0, langCount() - 1);
+        for (int i = 0; i < langCount(); ++i) {
+            const Rect chip{langX, langY + 26.0f, 94.0f, 46.0f};
+            bool hovered = false;
+            const bool clicked = ui.hit(chip, true, &hovered);
+            const bool selected = currentLang == i;
+            const ImU32 border = selected ? th.accent : (hovered ? mixColor(th.line, th.accent, 0.45f) : th.line);
+            ui.panel(chip, selected ? th.accentSoft : th.panel2, 9.0f, border, selected ? 2.0f : 1.0f);
+            drawFlag(ui.dl, {chip.x + 9.0f, chip.y + (chip.h - 15.0f) * 0.5f, 24.0f, 15.0f}, (Lang)i, 3.0f);
+            ui.textAligned({chip.x + 40.0f, chip.y, chip.w - 46.0f, chip.h}, langMeta(i).native, th.ink, 10, false,
+                           0.0f, 0.5f);
+            if (clicked) {
+                app.settings.language = i;
+                i18nSetLang((Lang)i);
+                app.settingsDirty = true;
+            }
+            langX += chip.w + 6.0f;
+        }
 
         const float rightCol = bodyX + 544.0f;
         ui.text(rightCol, displayY, "Текущее расположение", th.ink, 13, true);
@@ -270,13 +295,13 @@ static void drawSettingsModal(UI& ui) {
         ui.paragraph({info.x + 38.0f, info.y + 12.0f, info.w - 54.0f, 96.0f},
                      "Раскладка меняется сразу после выбора карточки. Данные симуляции, монитор, слои и очередь агентов сохраняются. Настройки записываются в data/settings.ini.",
                      th.muted, 11, false);
-        ui.text(info.x + 14.0f, info.y + 92.0f, ("Видимых слоёв: " + std::to_string(visible) + " из 7").c_str(), th.dim, 10, false);
+        ui.text(info.x + 14.0f, info.y + 92.0f, trf("Видимых слоёв: %d из 7", visible).c_str(), th.dim, 10, false);
     } else if (gSettingsTab == 1) {
         ui.text(bodyX, bodyY, "Симулятор", th.ink, 13, true);
         const float colW = 500.0f;
         float y = bodyY + 28.0f;
         ui.text(bodyX, y, "Интервал шага при запуске", th.ink, 11, true);
-        textMid(ui, bodyX + colW - 120.0f, y + 9.0f, (std::to_string(app.settings.runDelayMs) + " мс").c_str(), th.muted, 10, false);
+        textMid(ui, bodyX + colW - 120.0f, y + 9.0f, trf("%d мс", app.settings.runDelayMs).c_str(), th.muted, 10, false);
         y += 22.0f;
         ImGui::PushID("speedDelay");
         ImGui::SetCursorScreenPos(ImVec2(bodyX, y));
@@ -336,7 +361,7 @@ static void drawSettingsModal(UI& ui) {
         int queue = app.taskCount("queue");
         int done = app.taskCount("done");
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "В работе: %d   ·   в очереди: %d   ·   готово: %d", work, queue, done);
+        std::snprintf(buf, sizeof(buf), trFmt("В работе: %d   ·   в очереди: %d   ·   готово: %d"), work, queue, done);
         ui.text(info.x + 16.0f, info.y + 126.0f, buf, th.dim, 10, false);
         if (ui.button({bodyX, info.bottom() + 16.0f, 230.0f, 34.0f}, "Открыть очередь агентов", ButtonStyle::Default, Icon::Bot, true, 11, true)) {
             app.modal = ModalKind::Agents;
@@ -424,7 +449,7 @@ static void drawWizardModal(UI& ui) {
         : has6502 ? "6502 · Topo"
         : "PNG-маски";
     char subtitle[180];
-    std::snprintf(subtitle, sizeof(subtitle), "%s · %d исходников PNG · GDS II", setLabel,
+    std::snprintf(subtitle, sizeof(subtitle), trFmt("%s · %d исходников PNG · GDS II"), setLabel,
                   (int)app.wizardSources.size());
     const float headerH = drawModalHeader(ui, modal, "PNG → GDS II", "Мастер конвертации",
                                           subtitle, Icon::Wand);
@@ -523,8 +548,8 @@ static void drawWizardModal(UI& ui) {
         ui.text(fileX + 60.0f, cy - 12.0f, src.fileName.c_str(), th.ink, 11, true);
         char fileMeta[96];
         if (src.width > 0 && src.height > 0) std::snprintf(fileMeta, sizeof(fileMeta), "%d × %d px", src.width, src.height);
-        else if (layerIdx >= 0) std::snprintf(fileMeta, sizeof(fileMeta), "%d фигур · PNG", kLayers[layerIdx].count);
-        else std::snprintf(fileMeta, sizeof(fileMeta), "PNG-маска");
+        else if (layerIdx >= 0) std::snprintf(fileMeta, sizeof(fileMeta), trFmt("%d фигур · PNG"), kLayers[layerIdx].count);
+        else std::snprintf(fileMeta, sizeof(fileMeta), trFmt("PNG-маска"));
         ui.text(fileX + 60.0f, cy + 3.0f, fileMeta, th.dim, 9, false);
         ui.dl->PopClipRect();
 
@@ -606,7 +631,7 @@ static void drawWizardModal(UI& ui) {
         textMid(ui, table.x + table.w * 0.5f, table.y + 112.0f, "Добавьте PNG-маски слоёв", th.muted, 12, true);
     } else if (totalSources > shown) {
         char more[64];
-        std::snprintf(more, sizeof(more), "+ ещё %d источник(ов)", totalSources - shown);
+        std::snprintf(more, sizeof(more), trFmt("+ ещё %d источник(ов)"), totalSources - shown);
         ui.text(table.x + 12.0f, table.bottom() - 20.0f, more, th.muted, 9, false);
     }
     ui.dl->PopClipRect();
@@ -633,11 +658,11 @@ static void drawWizardModal(UI& ui) {
     } else if (app.wizardDone) {
         ui.icon(Icon::CheckCircle, {note.x + 11.0f, note.y + 9.0f, 14.0f, 14.0f}, th.chipGreenFg, 1.5f);
         std::string text;
-        text = "GDS сохранён: " + std::to_string(app.wizardPolygons) + " полигонов";
+        text = trf("GDS сохранён: %d полигонов", app.wizardPolygons);
         if (app.wizardAngleCount > 0) {
-            text += ", диагональных рёбер " + std::to_string(app.wizardAngleCount);
+            text += trf(", диагональных рёбер %d", app.wizardAngleCount);
         }
-        if (app.wizardSkipped > 0) text += ", пропущено " + std::to_string(app.wizardSkipped);
+        if (app.wizardSkipped > 0) text += trf(", пропущено %d", app.wizardSkipped);
         text += ".";
         if (app.wizardVddVias > 0 || app.wizardGndVias > 0) {
             text += "  ·  виасы по цвету: VDD " + std::to_string(app.wizardVddVias) +
@@ -682,7 +707,7 @@ static void drawWizardModal(UI& ui) {
         ui.panel(angle, th.chipAmberBg, 6.0f, th.chipAmberLine, 1.0f);
         ui.textAligned(angle, "45°", th.chipAmberFg, 9, true, 0.5f, 0.5f);
         char stack[48];
-        std::snprintf(stack, sizeof(stack), "%d слоёв · PNG", (int)uniqueLevels.size());
+        std::snprintf(stack, sizeof(stack), trFmt("%d слоёв · PNG"), (int)uniqueLevels.size());
         const float sw = ui.measure(stack, 9, true).x + 16.0f;
         const Rect bottom{preview.x + 10.0f, preview.bottom() - 30.0f, sw, 22.0f};
         ui.panel(bottom, withAlpha(th.panel, 0.88f), 6.0f, th.line, 1.0f);
@@ -757,7 +782,7 @@ static void drawWizardModal(UI& ui) {
     }
     char convertLabel[48];
     if (converting) {
-        std::snprintf(convertLabel, sizeof(convertLabel), "Конвертация… %d%%",
+        std::snprintf(convertLabel, sizeof(convertLabel), trFmt("Конвертация… %d%%"),
                       (int)std::lround(std::clamp(app.wizardProgress, 0.0f, 1.0f) * 100.0f));
     } else {
         std::snprintf(convertLabel, sizeof(convertLabel), "Конвертировать");
@@ -773,7 +798,8 @@ static void drawWizardModal(UI& ui) {
 // Agent queue
 // -----------------------------------------------------------------------------
 
-static char gAgentNoteBuffer[1024] = "Проверить, что DB0 соединён с pad через via на m1. Отметить все переходы, где цвет виаса не совпадает с VDD/GND.";
+static char gAgentNoteBuffer[1024] = "";
+static bool gAgentNoteSeeded = false;
 static int gAgentFilter = 0;
 
 static const char* taskStatusLabel(const std::string& status) {
@@ -807,17 +833,17 @@ static void drawNetlistModal(UI& ui) {
         : app.gdsExtractionName;
     std::string subtitle;
     if (app.gdsExtractionDone) {
-        subtitle = sourceName + " · " + app.gdsExtraction.cellName + " · " +
-                   std::to_string(app.gdsExtraction.counts.transistors) + " транзисторов";
+        subtitle = trf("%s · %s · %d транзисторов", sourceName.c_str(), app.gdsExtraction.cellName.c_str(),
+                       app.gdsExtraction.counts.transistors);
     } else if (!app.gdsExtractionError.empty()) {
-        subtitle = sourceName + " · ошибка извлечения";
+        subtitle = trf("%s · ошибка извлечения", sourceName.c_str());
     } else {
         subtitle = "Выберите GDSII-файл для извлечения транзисторов и связей";
     }
     char chipBuffer[64] = {};
     const char* chip = nullptr;
     if (app.gdsExtractionDone) {
-        std::snprintf(chipBuffer, sizeof(chipBuffer), "ошибок %d", app.gdsExtraction.counts.errors);
+        std::snprintf(chipBuffer, sizeof(chipBuffer), trFmt("ошибок %d"), app.gdsExtraction.counts.errors);
         chip = chipBuffer;
     } else if (!app.gdsExtractionError.empty()) {
         chip = "ошибка";
@@ -865,7 +891,7 @@ static void drawNetlistModal(UI& ui) {
         const float infoY = bodyY + cardH + 9.0f;
         char infoBuffer[640];
         std::snprintf(infoBuffer, sizeof(infoBuffer),
-                      "GDS: %s · ячейка %s · %d×%d px · %.0f нм/px · слои diffusion %d, pockets %d, poly %d, metal %d, vias %d",
+                      trFmt("GDS: %s · ячейка %s · %d×%d px · %.0f нм/px · слои diffusion %d, pockets %d, poly %d, metal %d, vias %d"),
                       sourceName.c_str(), ex.cellName.c_str(), ex.rasterWidth, ex.rasterHeight,
                       ex.nmPerPixel, ex.layers.diffusion, ex.layers.pockets, ex.layers.poly,
                       ex.layers.metal, ex.layers.via);
@@ -988,15 +1014,15 @@ static void drawNetlistModal(UI& ui) {
                 char locationBuffer[240];
                 if (issue.gdsUm.valid) {
                     std::snprintf(locationBuffer, sizeof(locationBuffer),
-                                  "bbox x=%.2f..%.2f, y=%.2f..%.2f мкм", issue.gdsUm.x0, issue.gdsUm.x1,
+                                  trFmt("bbox x=%.2f..%.2f, y=%.2f..%.2f мкм"), issue.gdsUm.x0, issue.gdsUm.x1,
                                   issue.gdsUm.y0, issue.gdsUm.y1);
                 } else {
-                    std::snprintf(locationBuffer, sizeof(locationBuffer), "обобщённое замечание");
+                    std::snprintf(locationBuffer, sizeof(locationBuffer), trFmt("обобщённое замечание"));
                 }
                 if (issue.channel > 0) {
                     const size_t length = std::strlen(locationBuffer);
                     std::snprintf(locationBuffer + length, sizeof(locationBuffer) - length,
-                                  " · канал %d", issue.channel);
+                                  trFmt(" · канал %d"), issue.channel);
                 }
                 if (issue.via > 0) {
                     const size_t length = std::strlen(locationBuffer);
@@ -1006,7 +1032,7 @@ static void drawNetlistModal(UI& ui) {
                 if (issue.device > 0) {
                     const size_t length = std::strlen(locationBuffer);
                     std::snprintf(locationBuffer + length, sizeof(locationBuffer) - length,
-                                  " · устройство %d", issue.device);
+                                  trFmt(" · устройство %d"), issue.device);
                 }
                 ui.dl->PushClipRect(ImVec2(textX, rowY + 26.0f), ImVec2(textRight, rowY + 48.0f), true);
                 ui.text(textX, rowY + 31.0f, locationBuffer, th.dim, 8, false);
@@ -1026,9 +1052,9 @@ static void drawNetlistModal(UI& ui) {
         }
         char pageBuffer[128];
         if (visible.empty()) {
-            std::snprintf(pageBuffer, sizeof(pageBuffer), "Нет записей");
+            std::snprintf(pageBuffer, sizeof(pageBuffer), trFmt("Нет записей"));
         } else {
-            std::snprintf(pageBuffer, sizeof(pageBuffer), "Страница %d из %d · всего %d", page + 1,
+            std::snprintf(pageBuffer, sizeof(pageBuffer), trFmt("Страница %d из %d · всего %d"), page + 1,
                           pageCount, (int)visible.size());
         }
         ui.text(issuePanel.x + 14.0f, listBottom + 12.0f, pageBuffer, th.muted, 9, false);
@@ -1065,8 +1091,8 @@ static void drawNetlistModal(UI& ui) {
                 const spice::Comparison& cmp = app.spiceBinding.comparison();
                 char summaryBuffer[192];
                 std::snprintf(summaryBuffer, sizeof(summaryBuffer),
-                              "%s · устройств %d · привязано %d · имён цепей %d · конфликтов %d · "
-                              "расхождений проводки %d · типов %d",
+                              trFmt("%s · устройств %d · привязано %d · имён цепей %d · конфликтов %d · "
+                              "расхождений проводки %d · типов %d"),
                               app.spiceSourceName.c_str(), (int)app.spiceNetlist.devices.size(), cmp.matched,
                               cmp.adoptedNets, (int)cmp.conflicts.size(), cmp.wiringMismatches, cmp.typeMismatches);
                 ui.dl->PushClipRect(ImVec2(issuePanel.x + 14.0f, listTop),
@@ -1079,7 +1105,7 @@ static void drawNetlistModal(UI& ui) {
                 }
                 char unboundBuffer[128];
                 std::snprintf(unboundBuffer, sizeof(unboundBuffer),
-                              "Без привязки: внешних %d · извлечённых %d", cmp.unboundExternal, cmp.unboundExtract);
+                              trFmt("Без привязки: внешних %d · извлечённых %d"), cmp.unboundExternal, cmp.unboundExtract);
                 ui.text(issuePanel.x + 14.0f, listTop + 30.0f, unboundBuffer, th.dim, 9, false);
 
                 struct Row {
@@ -1104,7 +1130,7 @@ static void drawNetlistModal(UI& ui) {
                 }
                 if (!app.spiceNetlist.warnings.empty()) {
                     rows.push_back({th.chipAmberFg, "предупреждения загрузки",
-                                    std::to_string(app.spiceNetlist.warnings.size()) + " карт пропущено (папка отчёта)"});
+                                    trf("%d карт пропущено (папка отчёта)", (int)app.spiceNetlist.warnings.size())});
                 }
                 const float rowTop = listTop + 58.0f;
                 const float rowH = 44.0f;
@@ -1129,7 +1155,7 @@ static void drawNetlistModal(UI& ui) {
                             "Конфликтов и расхождений нет: привязка согласована.", th.muted, 10, false);
                 } else if ((int)rows.size() > drawn) {
                     char moreBuffer[64];
-                    std::snprintf(moreBuffer, sizeof(moreBuffer), "и ещё %d записей", (int)rows.size() - drawn);
+                    std::snprintf(moreBuffer, sizeof(moreBuffer), trFmt("и ещё %d записей"), (int)rows.size() - drawn);
                     ui.text(issuePanel.x + 14.0f, listBottom + 6.0f, moreBuffer, th.muted, 9, false);
                 }
             }
@@ -1302,10 +1328,10 @@ static void drawAgentsModal(UI& ui) {
         textMid(ui, statusRect.right() + 8.0f, statusRect.center().y, idText, th.dim, 9, true);
         textRightMid(ui, item.right() - 12.0f, statusRect.center().y, task->time.c_str(), th.dim, 9, false);
         ui.dl->PushClipRect(ImVec2(item.x + 11.0f, item.y + 28.0f), ImVec2(item.right() - 10.0f, item.y + 48.0f), true);
-        ui.text(item.x + 11.0f, item.y + 29.0f, task->title.c_str(), fg, 12, true);
+        ui.text(item.x + 11.0f, item.y + 29.0f, tr(task->title.c_str()), fg, 12, true);
         ui.dl->PopClipRect();
         ui.dl->PushClipRect(ImVec2(item.x + 11.0f, item.y + 45.0f), ImVec2(item.right() - 10.0f, item.y + 64.0f), true);
-        ui.text(item.x + 11.0f, item.y + 47.0f, task->desc.c_str(), th.muted, 9, false);
+        ui.text(item.x + 11.0f, item.y + 47.0f, tr(task->desc.c_str()), th.muted, 9, false);
         ui.dl->PopClipRect();
         float mx = item.x + 11.0f;
         if (!task->tag.empty()) {
@@ -1337,7 +1363,7 @@ static void drawAgentsModal(UI& ui) {
         textMid(ui, bodyX + leftW * 0.5f, listY + 82.0f, "В этой категории пока нет задач", th.muted, 11, true);
     } else if ((int)visible.size() > drawn) {
         char more[64];
-        std::snprintf(more, sizeof(more), "и ещё %d задач(и) в очереди", (int)visible.size() - drawn);
+        std::snprintf(more, sizeof(more), trFmt("и ещё %d задач(и) в очереди"), (int)visible.size() - drawn);
         ui.text(bodyX + 8.0f, bodyBottom - 18.0f, more, th.dim, 9, false);
     }
 
@@ -1360,6 +1386,11 @@ static void drawAgentsModal(UI& ui) {
         ImGui::PushID("agentNote");
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 7.0f));
         ImGui::SetCursorScreenPos(ImVec2(ix, y));
+        if (!gAgentNoteSeeded) {
+            std::snprintf(gAgentNoteBuffer, sizeof(gAgentNoteBuffer), "%s",
+                          tr("Проверить, что DB0 соединён с pad через via на m1. Отметить все переходы, где цвет виаса не совпадает с VDD/GND."));
+            gAgentNoteSeeded = true;
+        }
         ImGui::InputTextMultiline("##note", gAgentNoteBuffer, sizeof(gAgentNoteBuffer), ImVec2(iw, 82.0f));
         ImGui::PopStyleVar();
         ImGui::PopID();
@@ -1425,7 +1456,7 @@ static void drawAgentsModal(UI& ui) {
     ui.icon(Icon::Info, {modal.x + 24.0f, footY + 21.0f, 13.0f, 13.0f}, th.muted, 1.3f);
     ui.text(modal.x + 43.0f, footY + 19.0f, "Заметка = задача. Она остаётся в очереди до выполнения.", th.muted, 10, false);
     textRightMid(ui, modal.right() - 24.0f - 146.0f - 12.0f, footY + 26.0f,
-                 (std::to_string(app.taskCount("work")) + " в работе · " + std::to_string(app.taskCount("queue")) + " в очереди").c_str(),
+                 trf("%d в работе · %d в очереди", app.taskCount("work"), app.taskCount("queue")).c_str(),
                  th.muted, 10, false);
     if (ui.button({modal.right() - 24.0f - 146.0f, footY + 11.0f, 146.0f, 34.0f}, "Очистить выполненные",
                   ButtonStyle::Default, Icon::Trash, app.taskCount("done") > 0, 10, true)) {
@@ -1488,7 +1519,13 @@ static void drawScenarioModal(UI& ui) {
         if (rule.id == "clk") {
             textMid(ui, card.x + 53.0f, ctrlY + 7.0f, "Период", th.dim, 9, false);
             changed |= slider(card.x + 110.0f, ctrlY - 3.0f, 190.0f, &rule.period, 1, 8, "clkPeriod");
-            textMid(ui, card.x + 312.0f, ctrlY + 7.0f, (std::to_string(rule.period) + " шага").c_str(), th.muted, 9, false);
+            textMid(ui, card.x + 312.0f, ctrlY + 7.0f, trf("%d %s", rule.period, rule.period % 10 == 1 && rule.period % 100 != 11
+                                                     ? tr("шаг")
+                                                     : (rule.period % 10 >= 2 && rule.period % 10 <= 4 &&
+                                                                (rule.period % 100 < 10 || rule.period % 100 >= 20)
+                                                             ? tr("шага")
+                                                             : tr("шагов")))
+                         .c_str(), th.muted, 9, false);
         } else if (rule.id == "reset") {
             textMid(ui, card.x + 53.0f, ctrlY + 7.0f, "Снять на шаге", th.dim, 9, false);
             changed |= slider(card.x + 150.0f, ctrlY - 3.0f, 190.0f, &rule.step, 0, 30, "resetStep");
@@ -1549,7 +1586,7 @@ static void drawNetlistMappingModal(UI& ui) {
     }
     const netlist::Extraction& ex = app.gdsExtraction;
     char subtitle[256] = {};
-    std::snprintf(subtitle, sizeof(subtitle), "%s · %s · %d транзисторов · подключение эвристическое",
+    std::snprintf(subtitle, sizeof(subtitle), trFmt("%s · %s · %d транзисторов · подключение эвристическое"),
                   app.gdsExtractionName.c_str(), ex.cellName.c_str(), ex.counts.transistors);
     const float headerH = drawModalHeader(ui, modal, "СИМУЛЯЦИЯ НЕТЛИСТА", "Подключение питания и входов",
                                           subtitle, Icon::Sliders, "эвристика");
@@ -1690,7 +1727,7 @@ static void drawNetlistMappingModal(UI& ui) {
     y += 12.0f;
     if (y + 34.0f < footY - 4.0f) {
         char entryLabel[96];
-        std::snprintf(entryLabel, sizeof(entryLabel), "Узел для %s (1…%d):", labels[app.netMappingRole],
+        std::snprintf(entryLabel, sizeof(entryLabel), trFmt("Узел для %s (1…%d):"), labels[app.netMappingRole],
                       app.netSim.netCount());
         ui.text(bodyX, y + 6.0f, entryLabel, th.muted, 9, false);
         ImGui::PushID("netMappingEntry");
@@ -1706,7 +1743,7 @@ static void drawNetlistMappingModal(UI& ui) {
                 app.showToast("Этот узел уже назначен другой роли");
             } else {
                 *fields[app.netMappingRole] = net;
-                app.showToast(net > 0 ? ("Узел N" + std::to_string(net) + " назначен") : "Роль очищена");
+                app.showToast(net > 0 ? trf("Узел N%d назначен", net) : "Роль очищена");
             }
         }
         y += 34.0f;

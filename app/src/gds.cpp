@@ -1,4 +1,5 @@
 #include "gds.h"
+#include "i18n.h"
 #include "gds_keyhole.h"
 
 #include <SDL3/SDL.h>
@@ -78,13 +79,13 @@ bool loadRaster(const std::filesystem::path& path, bool splitColors, const Conve
     }
     if (image->w <= 0 || image->h <= 0) {
         SDL_DestroySurface(image);
-        error = "пустое изображение";
+        error = tr("пустое изображение");
         return false;
     }
     const SDL_PixelFormatDetails* format = SDL_GetPixelFormatDetails(image->format);
     if (!format) {
         SDL_DestroySurface(image);
-        error = "неизвестный формат пикселей";
+        error = tr("неизвестный формат пикселей");
         return false;
     }
     if (!SDL_LockSurface(image)) {
@@ -320,7 +321,7 @@ bool traceGroup(const Raster& raster, int group, int dbuPerPixel, double epsilon
     const int VH = H + 1;
     const size_t vertexCount = (size_t)VW * (size_t)VH;
     if (vertexCount > (size_t)std::numeric_limits<int>::max()) {
-        error = "изображение слишком большое для трассировки контуров";
+        error = tr("изображение слишком большое для трассировки контуров");
         return false;
     }
     std::vector<uint8_t> outgoing(vertexCount, 0);
@@ -517,7 +518,7 @@ public:
         if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
         out_.open(path, std::ios::binary);
         if (!out_) {
-            error = "не удалось открыть файл для записи";
+            error = tr("не удалось открыть файл для записи");
             return false;
         }
         writeHeader();
@@ -756,18 +757,18 @@ bool inspectPng(const std::filesystem::path& path, PngInfo& info) {
 // Stack order, bottom → top. `guessMaskType` iterates the table in reverse so
 // the specific m2/m3/via2 keywords win before the generic "metal"/"via" ones.
 const std::array<MaskTypeSpec, 12> kMaskTypes = {{
-    {"Диффузия",      1, 0, false, "diffusion"},
-    {"Карман (well)", 2, 0, false, "pocket well"},
-    {"Поликремний",   4, 0, false, "poly"},
-    {"Металл 1",      5, 0, false, "metal1 m1 metal"},
-    {"Питание (VDD)", 5, 1, false, "vdd power"},
-    {"Земля (GND)",   5, 2, false, "gnd ground vss"},
-    {"Виасы",         6, 0, false, "via"},
-    {"Металл 2",      7, 0, false, "metal2 m2"},
-    {"Виасы 2",       8, 0, false, "vias2 via2"},
-    {"Металл 3",      9, 0, false, "metal3 m3"},
-    {"Метки",        10, 0, true,  "label"},
-    {"Модули",       11, 0, true,  "module region latch"},
+    {tr("Диффузия"),      1, 0, false, "diffusion"},
+    {tr("Карман (well)"), 2, 0, false, "pocket well"},
+    {tr("Поликремний"),   4, 0, false, "poly"},
+    {tr("Металл 1"),      5, 0, false, "metal1 m1 metal"},
+    {tr("Питание (VDD)"), 5, 1, false, "vdd power"},
+    {tr("Земля (GND)"),   5, 2, false, "gnd ground vss"},
+    {tr("Виасы"),         6, 0, false, "via"},
+    {tr("Металл 2"),      7, 0, false, "metal2 m2"},
+    {tr("Виасы 2"),       8, 0, false, "vias2 via2"},
+    {tr("Металл 3"),      9, 0, false, "metal3 m3"},
+    {tr("Метки"),        10, 0, true,  "label"},
+    {tr("Модули"),       11, 0, true,  "module region latch"},
 }};
 
 const MaskTypeSpec* maskTypeByTitle(const std::string& title) {
@@ -808,7 +809,7 @@ bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, s
         source.datatype = spec->datatype;
         source.auxiliary = spec->auxiliary;
     } else {
-        const MaskTypeSpec* fallback = maskTypeByTitle("Диффузия");
+        const MaskTypeSpec* fallback = maskTypeByTitle(tr("Диффузия"));
         source.type = fallback->title;
         source.level = fallback->level;
         source.datatype = fallback->datatype;
@@ -817,13 +818,13 @@ bool makeWizardSource(const std::filesystem::path& path, WizardSource& source, s
     source.splitColors = !source.auxiliary;
     PngInfo info;
     if (!inspectPng(path, info)) {
-        error = "не удалось прочитать PNG: " + source.fileName;
+        error = tr("не удалось прочитать PNG: ") + source.fileName;
         return false;
     }
     source.width = info.width;
     source.height = info.height;
     source.color = info.dominantColor;
-    source.isPattern = std::strncmp(source.type.c_str(), "Виас", 8) == 0;
+    source.isPattern = std::strncmp(source.type.c_str(), tr("Виас"), 8) == 0;
     // A buried-contact mask (poly to diffusion) is a via layer too, but its
     // colors are the drawing convention of the recovered masks, not power.
     source.buriedContacts =
@@ -835,7 +836,7 @@ bool scanMaskDirectory(const std::filesystem::path& directory, std::vector<Wizar
                        bool includeAuxiliary, std::vector<std::string>& skipped, std::string& error) {
     std::error_code ec;
     if (!std::filesystem::is_directory(directory, ec)) {
-        error = "папка не найдена: " + utf8Path(directory);
+        error = tr("папка не найдена: ") + utf8Path(directory);
         return false;
     }
     std::vector<std::filesystem::path> files;
@@ -845,18 +846,18 @@ bool scanMaskDirectory(const std::filesystem::path& directory, std::vector<Wizar
         if (ext == ".png") files.push_back(entry.path());
     }
     if (ec) {
-        error = "не удалось прочитать папку: " + utf8Path(directory);
+        error = tr("не удалось прочитать папку: ") + utf8Path(directory);
         return false;
     }
     std::sort(files.begin(), files.end());
     for (const auto& file : files) {
         const MaskTypeSpec* spec = guessMaskType(utf8Path(file.filename()));
         if (!spec) {
-            skipped.push_back("неизвестный тип слоя: " + utf8Path(file.filename()));
+            skipped.push_back(tr("неизвестный тип слоя: ") + utf8Path(file.filename()));
             continue;
         }
         if (spec->auxiliary && !includeAuxiliary) {
-            skipped.push_back("вспомогательный слой пропущен: " + utf8Path(file.filename()));
+            skipped.push_back(tr("вспомогательный слой пропущен: ") + utf8Path(file.filename()));
             continue;
         }
         WizardSource source;
@@ -877,17 +878,17 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                          const std::function<void(float)>* progress) {
     stats = ConvertStats{};
     if (sources.empty()) {
-        stats.error = "нет PNG-источников";
+        stats.error = tr("нет PNG-источников");
         return false;
     }
     const double rawDbu = options.micrometerPerPixel * 1000.0;
     if (!(rawDbu >= 1.0) || rawDbu > 1.0e9) {
-        stats.error = "недопустимый масштаб: мкм на пиксель";
+        stats.error = tr("недопустимый масштаб: мкм на пиксель");
         return false;
     }
     const int dbuPerPixel = (int)std::llround(rawDbu);
     if (dbuPerPixel < 1) {
-        stats.error = "слишком малый масштаб";
+        stats.error = tr("слишком малый масштаб");
         return false;
     }
     // 0 = exact: the GDS outlines follow the pixel boundaries of the masks.
@@ -933,8 +934,8 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
             firstHeight = raster.height;
             haveDimensions = true;
         } else if (raster.width != firstWidth || raster.height != firstHeight) {
-            stats.warnings.push_back(source.fileName + ": размер " + std::to_string(raster.width) + "×" +
-                                     std::to_string(raster.height) + " не совпадает с первым источником " +
+            stats.warnings.push_back(source.fileName + tr(": размер ") + std::to_string(raster.width) + "×" +
+                                     std::to_string(raster.height) + tr(" не совпадает с первым источником ") +
                                      std::to_string(firstWidth) + "×" + std::to_string(firstHeight));
         }
         stats.sources++;
@@ -942,7 +943,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         layerStat.colorGroups = raster.groups;
         stats.colorGroups += raster.groups;
         if (raster.foregroundPixels == 0) {
-            stats.warnings.push_back(source.fileName + ": нет непрозрачных пикселей");
+            stats.warnings.push_back(source.fileName + tr(": нет непрозрачных пикселей"));
             stats.layerStats.push_back(layerStat);
             ++sourceIndex;
             continue;
@@ -987,9 +988,9 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                     clipper.AddSubject(traced);
                     PolyTree64 tree;
                     if (!clipper.Execute(ClipType::Union, FillRule::EvenOdd, tree)) {
-                        stats.warnings.push_back(source.fileName + ": ошибка объединения контуров");
+                        stats.warnings.push_back(source.fileName + tr(": ошибка объединения контуров"));
                     } else if (!keyholePolyTree(tree, finalPaths, dbuPerPixel)) {
-                        stats.warnings.push_back(source.fileName + ": не удалось построить отверстия");
+                        stats.warnings.push_back(source.fileName + tr(": не удалось построить отверстия"));
                         finalPaths.clear();
                     } else {
                         for (Path64& path : finalPaths) cleanPath(path);
@@ -1018,19 +1019,19 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                     if (pieces.empty()) {
                         ++stats.skipped;
                         stats.warnings.push_back(source.fileName +
-                                                 ": не удалось разделить контур длиннее лимита GDSII");
+                                                 tr(": не удалось разделить контур длиннее лимита GDSII"));
                         continue;
                     }
-                    stats.warnings.push_back(source.fileName + ": контур из " +
-                                             std::to_string(oversized) + " вершин разделён на " +
-                                             std::to_string(pieces.size()) + " границ GDSII");
+                    stats.warnings.push_back(source.fileName + tr(": контур из ") +
+                                             std::to_string(oversized) + tr(" вершин разделён на ") +
+                                             std::to_string(pieces.size()) + tr(" границ GDSII"));
                 } else {
                     pieces.push_back(std::move(path));
                 }
                 for (const Path64& piece : pieces) {
                     if (piece.size() < 3 || piece.size() > kMaxBoundaryVertices) {
                         ++stats.skipped;
-                        stats.warnings.push_back(source.fileName + ": контур длиннее лимита GDSII пропущен");
+                        stats.warnings.push_back(source.fileName + tr(": контур длиннее лимита GDSII пропущен"));
                         continue;
                     }
                     const int64_t maxCoordinate = (int64_t)raster.height * dbuPerPixel;
@@ -1039,7 +1040,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                         if (p.x < 0 || p.y < 0 || p.x > 2147483647LL || p.y > maxCoordinate ||
                             (!options.flipY && p.y > 2147483647LL)) {
                             ++stats.skipped;
-                            stats.warnings.push_back(source.fileName + ": координата вне диапазона GDSII");
+                            stats.warnings.push_back(source.fileName + tr(": координата вне диапазона GDSII"));
                             coordinateValid = false;
                             break;
                         }
@@ -1047,7 +1048,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
                     if (!coordinateValid) continue;
                     if (!stream.writeBoundary(piece, outLevel, datatype, options.flipY,
                                               (int64_t)raster.height * dbuPerPixel)) {
-                        stats.warnings.push_back(source.fileName + ": ошибка записи GDS");
+                        stats.warnings.push_back(source.fileName + tr(": ошибка записи GDS"));
                         continue;
                     }
                     ++stats.polygons;
@@ -1070,7 +1071,7 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
         if (buriedPolygons > 0) {
             LayerStat buriedStat;
             buriedStat.fileName = source.fileName;
-            buriedStat.type = "Buried-контакты";
+            buriedStat.type = tr("Buried-контакты");
             buriedStat.level = kBuriedContactLevel;
             buriedStat.datatype = 0;
             buriedStat.colorGroups = 1;
@@ -1083,12 +1084,12 @@ bool convertSourcesToGds(const std::vector<WizardSource>& sources,
     }
 
     if (!stream.finish()) {
-        if (stats.error.empty()) stats.error = "ошибка записи GDS";
+        if (stats.error.empty()) stats.error = tr("ошибка записи GDS");
     }
     stream.close();
     stats.layers = (int)usedLayers.size();
     if (stats.polygons == 0) {
-        if (stats.error.empty()) stats.error = "в выбранных PNG не найдено фигур";
+        if (stats.error.empty()) stats.error = tr("в выбранных PNG не найдено фигур");
         std::error_code ec;
         std::filesystem::remove(outputPath, ec);
         return false;

@@ -1,5 +1,6 @@
 #include "app.h"
 #include "gds_view.h"
+#include "i18n.h"
 #include "ui_core.h"
 
 #include "imgui.h"
@@ -47,6 +48,7 @@ struct CommandLine {
     int height = 1000;
     bool visible = true;
     bool keepConsole = false;
+    std::string lang; // "en"/"ru"/"de"/"zh"/"kk" override, not persisted
 };
 
 CommandLine parseArgs(int argc, char** argv) {
@@ -79,6 +81,7 @@ CommandLine parseArgs(int argc, char** argv) {
             }
         }
         else if (arg == "--console") options.keepConsole = true;
+        else if (arg == "--lang" && i + 1 < argc) options.lang = argv[++i];
         else if (arg == "--width" && i + 1 < argc) options.width = std::clamp(std::atoi(argv[++i]), 1200, 3840);
         else if (arg == "--height" && i + 1 < argc) options.height = std::clamp(std::atoi(argv[++i]), 760, 2400);
     }
@@ -271,6 +274,10 @@ int main(int argc, char** argv) {
         SDL_DestroySurface(icon);
     }
     app.init(exeDir / "data");
+    if (!options.lang.empty()) {
+        i18nSetLang((Lang)langFromCode(options.lang.c_str()));
+        app.settings.language = i18nLangIndex();
+    }
     if (options.layout >= 0) {
         app.layout = (LayoutMode)std::clamp(options.layout, 0, 2);
         app.settings.layout = (int)app.layout;
