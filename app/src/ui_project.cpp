@@ -529,7 +529,8 @@ void drawGdsCanvas(UI& ui, Rect body) {
         ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->gdsViewportTexture, pmin, pmax, ImVec2(0.0f, 0.0f),
                         ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, 255));
     }
-    // The selected net tints its conductor pixels over the layout.
+    // The selected net tints its conductor pixels over the layout; the rest of
+    // the die recedes so thin traces stay readable in the dense canvas.
     if (app.gdsShowNetHighlight && app.gdsIssuesMatchProject && app.gdsSelectedNet > 0 &&
         ui.res->updateNetHighlight(app) && app.gdsExtraction.nmPerPixel > 0.0) {
         const double nmpp = app.gdsExtraction.nmPerPixel;
@@ -539,9 +540,18 @@ void drawGdsCanvas(UI& ui, Rect body) {
         const double yBottom = yTop - (double)app.netHighlightMaskHeight * nmpp;
         const ImVec2 ta(view.screenX(x0), view.screenY(yTop));
         const ImVec2 tb(view.screenX(x1), view.screenY(yBottom));
-        const ImU32 tint = th.light ? IM_COL32(0x0E, 0x7D, 0xA8, 88) : IM_COL32(0x40, 0xE0, 0xFF, 92);
-        ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->netHighlightTexture, ta, tb, ImVec2(0.0f, 0.0f),
-                        ImVec2(1.0f, 1.0f), tint);
+        const ImU32 dim = th.light ? IM_COL32(0x10, 0x18, 0x24, 118) : IM_COL32(0x01, 0x06, 0x0E, 120);
+        ui.dl->AddRectFilled(body.min(), body.max(), dim);
+        // The light tint leaves the blue-metal hue family: every other tone on
+        // the dimmed canvas converges toward it, so fuchsia keeps the fill
+        // unmistakable there.
+        const ImU32 tint = th.light ? IM_COL32(0xB4, 0x00, 0xBE, 175) : IM_COL32(0x40, 0xE0, 0xFF, 175);
+        // Two passes push the fill near opacity, so thin traces stay readable
+        // over busy metal instead of washing out.
+        for (int pass = 0; pass < 2; ++pass) {
+            ui.dl->AddImage((ImTextureID)(intptr_t)ui.res->netHighlightTexture, ta, tb, ImVec2(0.0f, 0.0f),
+                            ImVec2(1.0f, 1.0f), tint);
+        }
     }
     if (job.order.empty()) {
         textMid(ui, body.x + body.w * 0.5f, body.y + body.h * 0.5f,
