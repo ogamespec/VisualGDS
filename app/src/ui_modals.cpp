@@ -1484,7 +1484,7 @@ static void drawScenarioModal(UI& ui) {
     const float headerH = drawModalHeader(ui, modal, "ИСТОЧНИКИ ВОЗДЕЙСТВИЙ", "Сценарий воздействий",
                                           app.netSimActive
                                               ? "CLK / RESET / NMI / PA управляют узлами, выбранными в «Подключениях»"
-                                              : "Правила применяются к шагу симуляции; файл sm83_boot.stim загружается до старта",
+                                              : "Правила применяются с шага симуляции. Модель можно сохранить в файл .stim и загрузить обратно.",
                                           Icon::Sliders);
     const float footerH = 56.0f;
     const float bodyX = modal.x + 24.0f;
@@ -1499,6 +1499,32 @@ static void drawScenarioModal(UI& ui) {
         ImGui::PopID();
         return changed;
     };
+    if (app.rules.empty()) {
+        // Empty stimulus model: prompt to add rules or load a .stim file.
+        const float cx = modal.x + modal.w * 0.5f;
+        const float ey = y + 48.0f;
+        ui.icon(Icon::Sliders, {cx - 9.0f, ey, 18.0f, 18.0f}, th.muted, 1.7f);
+        ui.textAligned({modal.x + 24.0f, ey + 32.0f, modal.w - 48.0f, 22.0f}, tr("Модель воздействия пуста"), th.ink, 12, true, 0.5f, 0.5f);
+        ui.paragraph({modal.x + 70.0f, ey + 62.0f, modal.w - 140.0f, 40.0f},
+                     tr("Добавьте правила вручную или загрузите их из файла .stim."), th.muted, 10, false);
+        const float bw = 210.0f;
+        if (ui.button({cx - bw - 5.0f, ey + 108.0f, bw, 34.0f}, tr("Добавить правило"), ButtonStyle::Primary, Icon::None, true, 10, true)) {
+            app.addScenarioRule();
+        }
+        if (ui.button({cx + 5.0f, ey + 108.0f, bw, 34.0f}, tr("Загрузить из файла…"), ButtonStyle::Default, Icon::None, true, 10, true)) {
+            const std::filesystem::path path = gdsio::pickStimulusFile();
+            if (!path.empty()) {
+                std::string skipped;
+                if (app.loadScenario(path, skipped)) {
+                    app.showToast(skipped.empty()
+                                      ? trf("Сценарий загружен: %s", path.filename().string().c_str())
+                                      : trf("Сценарий загружен; пропущено правил: %s", skipped.c_str()));
+                } else {
+                    app.showToast(tr("Не удалось загрузить сценарий"));
+                }
+            }
+        }
+    }
     for (auto& rule : app.rules) {
         const bool twoRows = rule.id == "pa" || rule.id == "nmi";
         const float cardH = twoRows ? 100.0f : 72.0f;
@@ -1510,10 +1536,14 @@ static void drawScenarioModal(UI& ui) {
         }
         ui.text(card.x + 53.0f, card.y + 10.0f, (rule.name + " · " + rule.kind).c_str(), th.ink, 11, true);
         ui.text(card.x + 53.0f, card.y + 27.0f, rule.desc.c_str(), th.muted, 9, false);
-        // Time pill at the right.
+        // Time pill and the per-rule remove button at the right.
         std::string time = rule.id == "clk" ? "∞" : ("шаг " + std::to_string(rule.step));
         const float tw = ui.measure(time.c_str(), 9, true).x + 14.0f;
-        ui.chipCentered({card.right() - 12.0f - tw, card.y + 12.0f, tw, 20.0f}, time.c_str(), th.panel3, th.muted, th.lineSoft, 9);
+        ui.chipCentered({card.right() - 12.0f - tw - 30.0f, card.y + 12.0f, tw, 20.0f}, time.c_str(), th.panel3, th.muted, th.lineSoft, 9);
+        if (ui.iconButton({card.right() - 12.0f - 26.0f, card.y + 10.0f, 26.0f, 26.0f}, Icon::Trash, th.muted, th.hover)) {
+            app.removeScenarioRule(rule.id);
+            break; // the rules vector changed — leave the loop this frame
+        }
         bool changed = false;
         const float ctrlY = card.y + (twoRows ? 45.0f : 48.0f);
         if (rule.id == "clk") {
@@ -1551,17 +1581,50 @@ static void drawScenarioModal(UI& ui) {
         ui.panel(note, th.panel3, 10.0f, th.lineSoft, 1.0f);
         ui.icon(Icon::Info, {note.x + 11.0f, note.y + 14.0f, 14.0f, 14.0f}, th.accent, 1.4f);
         ui.text(note.x + 33.0f, note.y + 13.0f,
-                app.netSimActive ? "Изменения вступают в силу со следующего шага. Сопоставление входов — в «Подключениях»."
-                                 : "Изменения вступают в силу со следующего шага. Файл сценария можно заменить целиком.",
+                app.netSimActive ? tr("Изменения вступают в силу со следующего шага. Сопоставление входов — в «Подключениях».")
+                                 : tr("Изменения вступают в силу со следующего шага."),
                 th.muted, 9, false);
     }
     ui.lineH(modal.x, modal.right(), footY, th.lineSoft, 1.0f);
-    if (ui.button({modal.x + 24.0f, footY + 11.0f, 170.0f, 34.0f}, "Сбросить сценарий", ButtonStyle::Default, Icon::Reset, true, 10, true)) {
+    if (ui.button({modal.x + 24.0f, footY + 11.0f, 132.0f, 34.0f}, "Сбросить сценарий", ButtonStyle::Default, Icon::Reset, true, 10, true)) {
         app.resetScenario();
         app.refreshScenarioDescriptions();
         app.showToast("Сценарий сброшен");
     }
-    if (ui.button({modal.right() - 24.0f - 100.0f, footY + 11.0f, 100.0f, 34.0f}, "Готово", ButtonStyle::Primary, Icon::Check, true, 10, true)) {
+    if (ui.button({modal.x + 24.0f + 136.0f, footY + 11.0f, 96.0f, 34.0f}, "Очистить", ButtonStyle::Default, Icon::Trash,
+                  !app.rules.empty(), 10, true)) {
+        app.rules.clear();
+        app.refreshScenarioDescriptions();
+    }
+    if (ui.button({modal.right() - 24.0f - 92.0f - 8.0f - 150.0f - 8.0f - 150.0f, footY + 11.0f, 150.0f, 34.0f},
+                  "Загрузить из файла…", ButtonStyle::Default, Icon::None, true, 10, true)) {
+        const std::filesystem::path path = gdsio::pickStimulusFile();
+        if (!path.empty()) {
+            std::string skipped;
+            if (app.loadScenario(path, skipped)) {
+                app.showToast(skipped.empty()
+                                  ? trf("Сценарий загружен: %s", path.filename().string().c_str())
+                                  : trf("Сценарий загружен; пропущено правил: %s", skipped.c_str()));
+            } else {
+                app.showToast(tr("Не удалось загрузить сценарий"));
+            }
+        }
+    }
+    if (ui.button({modal.right() - 24.0f - 92.0f - 8.0f - 150.0f, footY + 11.0f, 150.0f, 34.0f},
+                  "Сохранить в файл…", ButtonStyle::Default, Icon::Save, true, 10, true)) {
+        const std::filesystem::path suggested = app.scenarioFile.empty()
+            ? std::filesystem::path("scenario.stim")
+            : app.scenarioFile;
+        const std::filesystem::path path = gdsio::pickStimulusSaveFile(suggested);
+        if (!path.empty()) {
+            if (app.saveScenario(path)) {
+                app.showToast(trf("Сценарий сохранён: %s", path.filename().string().c_str()));
+            } else {
+                app.showToast(tr("Не удалось сохранить сценарий"));
+            }
+        }
+    }
+    if (ui.button({modal.right() - 24.0f - 92.0f, footY + 11.0f, 92.0f, 34.0f}, "Готово", ButtonStyle::Primary, Icon::Check, true, 10, true)) {
         closeModal(ui);
     }
     ui.dl->PopClipRect();

@@ -1,5 +1,7 @@
 #include "ui_core.h"
 
+#include "gds_reader.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +14,17 @@ float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v))
 
 ImTextureID texId(SDL_Texture* texture) {
     return (ImTextureID)(intptr_t)texture;
+}
+// "%d rules" with the Russian plural forms; "no rules" for an empty model.
+std::string ruleCountText(const App& app) {
+    const int n = (int)app.rules.size();
+    if (n == 0) return tr("нет правил");
+    const int mod100 = n % 100, mod10 = n % 10;
+    const char* form = (mod100 >= 11 && mod100 <= 14) ? tr("правил")
+                       : mod10 == 1                   ? tr("правило")
+                       : (mod10 >= 2 && mod10 <= 4)   ? tr("правила")
+                                                      : tr("правил");
+    return trf("%d %s", n, form);
 }
 
 std::string stepLabel(int step) {
@@ -343,7 +356,7 @@ void drawStimulusPanel(UI& ui, Rect body, int layout) {
         ui.icon(Icon::Sliders, {mark.x + 6.0f, mark.y + 6.0f, 13.0f, 13.0f}, th.chipGreenFg, 1.6f);
         ui.text(mark.right() + 8.0f, centerY - 9.0f, "Воздействия", th.ink, 13, true);
         const ImVec2 ts = ui.measure("Воздействия", 13, true);
-        ui.text(mark.right() + 8.0f + ts.x + 8.0f, centerY - 8.0f, "4 правила", th.dim, 10, false);
+        ui.text(mark.right() + 8.0f + ts.x + 8.0f, centerY - 8.0f, ruleCountText(app).c_str(), th.dim, 10, false);
     } else {
         const Rect mark{body.x + 14.0f, centerY - 12.0f, 25.0f, 24.0f};
         if (layout == 2) {
@@ -355,7 +368,7 @@ void drawStimulusPanel(UI& ui, Rect body, int layout) {
         const float titleX = mark.right() + 9.0f;
         ui.text(titleX, centerY - 9.0f, layout == 2 ? "Воздействия" : "Сценарий воздействий", th.ink, layout == 2 ? 13 : 12, true);
         const ImVec2 ts = ui.measure(layout == 2 ? "Воздействия" : "Сценарий воздействий", layout == 2 ? 13 : 12, true);
-        ui.text(titleX + ts.x + 9.0f, centerY - 8.0f, "4 правила", th.dim, 10, false);
+        ui.text(titleX + ts.x + 9.0f, centerY - 8.0f, ruleCountText(app).c_str(), th.dim, 10, false);
     }
     const float editW = 74.0f;
     const Rect editRect{body.right() - 12.0f - editW, centerY - 13.0f, editW, 26.0f};
@@ -409,17 +422,48 @@ void drawStimulusPanel(UI& ui, Rect body, int layout) {
             y += rowH;
         }
     }
+    if (n == 0) {
+        // Empty stimulus model: nudge the user to add rules or load a .stim file.
+        const float cx = body.x + body.w * 0.5f;
+        const float cy0 = bodyTop + (footY - bodyTop) * 0.5f;
+        ui.icon(Icon::Sliders, {cx - 8.0f, cy0 - 62.0f, 16.0f, 16.0f}, th.muted, 1.6f);
+        ui.textAligned({body.x, cy0 - 40.0f, body.w, 18.0f}, tr("Модель воздействия пуста"), th.ink, 11, true, 0.5f, 0.5f);
+        ui.textAligned({body.x + 6.0f, cy0 - 18.0f, body.w - 12.0f, 32.0f},
+                       tr("Добавьте правила вручную или загрузите их из файла .stim."), th.muted, 9, false, 0.5f, 0.5f);
+        const float bw = std::max(90.0f, (body.w - 36.0f) * 0.5f);
+        if (ui.button({cx - bw - 3.0f, cy0 + 24.0f, bw, 26.0f}, tr("Добавить правило"), ButtonStyle::Default, Icon::None, true, 9, true)) {
+            app.addScenarioRule();
+        }
+        if (ui.button({cx + 3.0f, cy0 + 24.0f, bw, 26.0f}, tr("Загрузить из файла…"), ButtonStyle::Default, Icon::None, true, 9, true)) {
+            const std::filesystem::path path = gdsio::pickStimulusFile();
+            if (!path.empty()) {
+                std::string skipped;
+                if (app.loadScenario(path, skipped)) {
+                    app.showToast(skipped.empty()
+                                      ? trf("Сценарий загружен: %s", path.filename().string().c_str())
+                                      : trf("Сценарий загружен; пропущено правил: %s", skipped.c_str()));
+                } else {
+                    app.showToast(tr("Не удалось загрузить сценарий"));
+                }
+            }
+        }
+    }
     ui.lineH(body.x, body.right(), footY, th.lineSoft, 1.0f);
-    ui.icon(Icon::CheckCircle, {body.x + 12.0f, footY + (footerH - 13.0f) * 0.5f, 13.0f, 13.0f}, th.chipGreenFg, 1.5f);
-    const ImVec2 f1 = ui.measure("sm83_boot.stim", 10, true);
-    const float footTextY = footY + (footerH - f1.y) * 0.5f;
-    ui.text(body.x + 31.0f, footTextY, "sm83_boot.stim", th.ink2, 10, true);
-    const ImVec2 f2 = ui.measure("загружен до старта", 9, false);
-    ui.text(body.x + 31.0f + f1.x + 7.0f, footY + (footerH - f2.y) * 0.5f, "загружен до старта", th.dim, 9, false);
+    const std::string stimName = app.scenarioFile.empty() ? std::string() : app.scenarioFile.filename().string();
+    ui.icon(Icon::CheckCircle, {body.x + 12.0f, footY + (footerH - 13.0f) * 0.5f, 13.0f, 13.0f},
+            stimName.empty() ? th.muted : th.chipGreenFg, 1.5f);
+    if (stimName.empty()) {
+        ui.text(body.x + 31.0f, footY + (footerH - 14.0f) * 0.5f, tr("Сценарий не сохранён в файл"), th.muted, 9, false);
+    } else {
+        const ImVec2 f1 = ui.measure(stimName.c_str(), 10, true);
+        const float footTextY = footY + (footerH - f1.y) * 0.5f;
+        ui.text(body.x + 31.0f, footTextY, stimName.c_str(), th.ink2, 10, true);
+        ui.text(body.x + 31.0f + f1.x + 7.0f, footY + (footerH - 14.0f) * 0.5f, tr("сохранён"), th.dim, 9, false);
+    }
     const float addW = 68.0f;
     const Rect addRect{body.right() - 12.0f - addW, footY + (footerH - 24.0f) * 0.5f, addW, 24.0f};
-    if (ui.button(addRect, "＋ Правило", ButtonStyle::Link, Icon::None, true, 10, true)) {
-        app.modal = ModalKind::Scenario;
+    if (ui.button(addRect, "＋ Правило", ButtonStyle::Link, Icon::None, (int)app.rules.size() < 4, 10, true)) {
+        app.addScenarioRule();
     }
     ui.dl->PopClipRect();
 }

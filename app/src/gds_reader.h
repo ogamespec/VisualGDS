@@ -58,4 +58,10 @@ std::filesystem::path pickSpiceFile();
 // Native "Save As" dialog for GDS results. `suggested` pre-fills the name.
 std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested);
 
+// Native "Open" dialog for stimulus models (.stim/.json).
+std::filesystem::path pickStimulusFile();
+
+// Native "Save As" dialog for stimulus models. `suggested` pre-fills the name.
+std::filesystem::path pickStimulusSaveFile(const std::filesystem::path& suggested);
+
 } // namespace gdsio

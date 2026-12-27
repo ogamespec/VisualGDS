@@ -706,6 +706,23 @@ std::filesystem::path pickSpiceFile() {
 #endif
 }
 
+std::filesystem::path pickStimulusFile() {
+#ifdef _WIN32
+    std::vector<wchar_t> buffer(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFilter = L"Модели воздействия *.stim;*.json Все файлы *.* ";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = (DWORD)buffer.size();
+    dialog.lpstrTitle = L"Выберите файл модели воздействия";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return {};
+    return std::filesystem::path(buffer.data());
+#else
+    return {};
+#endif
+}
+
 std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested) {
 #ifdef _WIN32
     std::vector<wchar_t> buffer(32768, L'\0');
@@ -725,6 +742,29 @@ std::filesystem::path pickGdsSaveFile(const std::filesystem::path& suggested) {
     return std::filesystem::path(buffer.data());
 #else
     (void)suggested;
+    return {};
+#endif
+}
+
+
+std::filesystem::path pickStimulusSaveFile(const std::filesystem::path& suggested) {
+#ifdef _WIN32
+    std::vector<wchar_t> buffer(32768, L'\0');
+    const std::wstring suggestedW = suggested.wstring();
+    if (!suggestedW.empty() && suggestedW.size() < buffer.size() - 1) {
+        std::copy(suggestedW.begin(), suggestedW.end(), buffer.begin());
+    }
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFilter = L"Модели воздействия *.stim Все файлы *.* ";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = (DWORD)buffer.size();
+    dialog.lpstrTitle = L"Сохранить модель воздействия";
+    dialog.lpstrDefExt = L"stim";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&dialog)) return {};
+    return std::filesystem::path(buffer.data());
+#else
     return {};
 #endif
 }

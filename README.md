@@ -58,7 +58,7 @@ VisualGDS в шапке или кнопкой **«Проекты»** в прос
 `app-screens\app-sim.png` (симуляция нетлиста на примере 6502),
 `app-screens\app-sim-mapping.png` (сопоставление питания и входов), демо-экраны
 `app-v1.png`, `app-v2.png`, `app-v3.png`, а также состояния
-`app-settings.png`, `app-wizard.png`, `app-wizard-done.png`, `app-agents.png`
+`app-settings.png`, `app-wizard.png`, `app-agents.png`
 и `app-scenario.png`.
 
 ### Три раскладки и настройки

@@ -476,6 +476,43 @@ int main() {
                  app.gdsExtraction.counts.errors, app.gdsExtraction.counts.warnings,
                  app.gdsExtraction.counts.powerSources, powerNets, powerNames.c_str());
     if (app.gdsExtraction.counts.transistors <= 0) return 7;
+
+    // Stimulus model round trip: save the default four rules, clear the model,
+    // save the empty state, load both files back and verify the fields.
+    const std::filesystem::path stimPath = app.dataDir / "test_scenario.stim";
+    const int rulesBefore = (int)app.rules.size();
+    if (!app.saveScenario(stimPath)) {
+        std::fprintf(stderr, "scenario save failed\n");
+        return 21;
+    }
+    app.rules.clear();
+    app.refreshScenarioDescriptions();
+    if (!app.rules.empty()) {
+        std::fprintf(stderr, "scenario clear failed\n");
+        return 22;
+    }
+    {
+        std::string skipped;
+        if (!app.loadScenario(stimPath, skipped) || (int)app.rules.size() != rulesBefore) {
+            std::fprintf(stderr, "scenario load failed\n");
+            return 23;
+        }
+    }
+    const ScenarioRule* loadedClk = app.rule("clk");
+    const ScenarioRule* loadedPa = app.rule("pa");
+    if (!loadedClk || !loadedPa || loadedClk->period != 2 || loadedPa->step != 12 || loadedPa->value != 0x42) {
+        std::fprintf(stderr, "scenario round trip mismatch\n");
+        return 24;
+    }
+    app.removeScenarioRule("nmi");
+    app.removeScenarioRule("pa");
+    app.removeScenarioRule("reset");
+    if (!app.addScenarioRule() || app.rules.size() != 2) {
+        std::fprintf(stderr, "scenario add/remove failed\n");
+        return 25;
+    }
+    std::fprintf(stderr, "scenario save/load/clear/add/remove ok (%d rules, file=%s)\n",
+                 (int)app.rules.size(), app.scenarioFile.filename().string().c_str());
     if (app.wizardVddVias > 0 || app.wizardGndVias > 0) {
         if (powerNets <= 0 || app.gdsExtraction.counts.powerSources <= 0) {
             std::fprintf(stderr, "power vias were written but no power nets/sources extracted\n");

@@ -198,6 +198,12 @@ public:
     const ScenarioRule* rule(const std::string& id) const;
     void resetScenario();
     void refreshScenarioDescriptions();
+    ScenarioRule defaultScenarioRule(const std::string& id) const;
+    bool addScenarioRule(); // re-adds a missing default kind; false when all four exist
+    void removeScenarioRule(const std::string& id);
+    int scenarioActiveCount() const; // enabled rules
+    bool saveScenario(const std::filesystem::path& path);
+    bool loadScenario(const std::filesystem::path& path, std::string& skippedNote);
 
     // agents
     void addAgentNote();
@@ -265,6 +271,7 @@ public:
     // content
     std::vector<SignalDef> signals;
     std::vector<ScenarioRule> rules;
+    std::filesystem::path scenarioFile; // last saved/loaded .stim; empty = never written
     std::vector<AgentTask> tasks;
     std::vector<WizardSource> wizardSources;
     std::string agentNote;

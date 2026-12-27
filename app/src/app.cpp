@@ -403,11 +403,239 @@ const ScenarioRule* App::rule(const std::string& id) const {
 
 void App::resetScenario() {
     rules = {
-        {"clk", "CLK", tr("генератор"), tr("Меандр · период 2 шага · 50%"), true, 0, 1, 2, 0},
-        {"reset", "RESET", tr("уровень"), tr("Снять 1 → 0, удерживать 1 шаг"), true, 4, 1, 1, 0},
-        {"pa", "PA[7:0]", tr("шина"), tr("Установить значение 0x42"), true, 12, 1, 1, 0x42},
-        {"nmi", "NMI", tr("импульс"), tr("Активный 0 · длительность 1 шаг"), true, 43, 1, 1, 0},
+        defaultScenarioRule("clk"),
+        defaultScenarioRule("reset"),
+        defaultScenarioRule("pa"),
+        defaultScenarioRule("nmi"),
     };
+}
+
+ScenarioRule App::defaultScenarioRule(const std::string& id) const {
+    if (id == "reset") {
+        return {"reset", "RESET", tr("уровень"), tr("Снять 1 → 0, удерживать 1 шаг"), true, 4, 1, 1, 0};
+    }
+    if (id == "pa") {
+        return {"pa", "PA[7:0]", tr("шина"), tr("Установить значение 0x42"), true, 12, 1, 1, 0x42};
+    }
+    if (id == "nmi") {
+        return {"nmi", "NMI", tr("импульс"), tr("Активный 0 · длительность 1 шаг"), true, 43, 1, 1, 0};
+    }
+    return {"clk", "CLK", tr("генератор"), tr("Меандр · период 2 шага · 50%"), true, 0, 1, 2, 0};
+}
+
+bool App::addScenarioRule() {
+    static const char* kOrder[] = {"clk", "reset", "pa", "nmi"};
+    for (const char* id : kOrder) {
+        if (!rule(id)) {
+            rules.push_back(defaultScenarioRule(id));
+            refreshScenarioDescriptions();
+            return true;
+        }
+    }
+    return false;
+}
+
+void App::removeScenarioRule(const std::string& id) {
+    rules.erase(std::remove_if(rules.begin(), rules.end(),
+                               [&id](const ScenarioRule& r) { return r.id == id; }),
+                rules.end());
+    refreshScenarioDescriptions();
+}
+
+int App::scenarioActiveCount() const {
+    int n = 0;
+    for (const ScenarioRule& r : rules) if (r.enabled) ++n;
+    return n;
+}
+
+namespace {
+
+// Skips whitespace starting at i; returns the advanced position.
+size_t stimSkipSpace(const std::string& src, size_t i) {
+    while (i < src.size() && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) ++i;
+    return i;
+}
+
+// Locates the value of "key" inside src[start..end) and returns its first
+// character position; npos when the key is absent. Tolerant scanner for the
+// small .stim schema — no full JSON grammar needed.
+size_t stimFindValue(const std::string& src, size_t start, size_t end, const std::string& key) {
+    const std::string needle = "\"" + key + "\"";
+    size_t i = start;
+    while (true) {
+        i = src.find(needle, i);
+        if (i == std::string::npos || i >= end) return std::string::npos;
+        i += needle.size();
+        i = stimSkipSpace(src, i);
+        if (i < end && src[i] == ':') {
+            return stimSkipSpace(src, i + 1);
+        }
+    }
+}
+
+std::string stimReadString(const std::string& src, size_t& i, size_t end) {
+    std::string out;
+    if (i >= end || src[i] != '"') return out;
+    ++i;
+    while (i < end && src[i] != '"') {
+        char c = src[i];
+        if (c == '\\' && i + 1 < end) {
+            ++i;
+            const char e = src[i];
+            switch (e) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'n': out.push_back('\n'); break;
+                case 't': out.push_back('\t'); break;
+                case 'r': out.push_back('\r'); break;
+                case 'u': {
+                    if (i + 4 < end) {
+                        const long code = std::strtol(src.substr(i + 1, 4).c_str(), nullptr, 16);
+                        if (code >= 32 && code < 127) out.push_back((char)code);
+                        i += 4;
+                    }
+                    break;
+                }
+                default: out.push_back(e); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+        ++i;
+    }
+    if (i < end) ++i; // closing quote
+    return out;
+}
+
+long stimReadNumber(const std::string& src, size_t i, size_t end) {
+    const size_t start = i;
+    while (i < end && (std::isdigit((unsigned char)src[i]) || src[i] == '-' || src[i] == '+')) ++i;
+    return start < i ? std::strtol(src.substr(start, i - start).c_str(), nullptr, 10) : 0;
+}
+
+// Finds the matching closer for the bracket at src[open] (quote-aware).
+size_t stimMatchBracket(const std::string& src, size_t open, char openCh, char closeCh) {
+    int depth = 0;
+    bool inString = false;
+    for (size_t i = open; i < src.size(); ++i) {
+        const char c = src[i];
+        if (inString) {
+            if (c == '\\') { ++i; continue; }
+            if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') inString = true;
+        else if (c == openCh) ++depth;
+        else if (c == closeCh) {
+            --depth;
+            if (depth == 0) return i;
+        }
+    }
+    return std::string::npos;
+}
+
+// One object of the "rules" array -> a ScenarioRule; false when unusable.
+bool stimParseRule(const std::string& src, size_t objStart, size_t objEnd, ScenarioRule& out) {
+    const size_t idPos = stimFindValue(src, objStart, objEnd, "id");
+    if (idPos == std::string::npos) return false;
+    size_t i = idPos;
+    const std::string id = stimReadString(src, i, objEnd);
+    if (id.empty()) return false;
+    out = ScenarioRule{};
+    out.id = id;
+    if (id == "clk") out.period = 2;
+    if (id == "reset") out.step = 4;
+    if (id == "pa") { out.step = 12; out.value = 0x42; }
+    if (id == "nmi") { out.step = 43; out.duration = 1; }
+    if (const size_t p = stimFindValue(src, objStart, objEnd, "enabled"); p != std::string::npos) {
+        out.enabled = src.compare(p, 4, "true") == 0;
+    }
+    if (const size_t p = stimFindValue(src, objStart, objEnd, "step"); p != std::string::npos) {
+        out.step = (int)std::clamp(stimReadNumber(src, p, objEnd), 0L, 9999L);
+    }
+    if (const size_t p = stimFindValue(src, objStart, objEnd, "duration"); p != std::string::npos) {
+        out.duration = (int)std::clamp(stimReadNumber(src, p, objEnd), 1L, 999L);
+    }
+    if (const size_t p = stimFindValue(src, objStart, objEnd, "period"); p != std::string::npos) {
+        out.period = (int)std::clamp(stimReadNumber(src, p, objEnd), 1L, 999L);
+    }
+    if (const size_t p = stimFindValue(src, objStart, objEnd, "value"); p != std::string::npos) {
+        out.value = (int)std::clamp(stimReadNumber(src, p, objEnd), 0L, 255L);
+    }
+    return true;
+}
+
+} // namespace
+
+bool App::saveScenario(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    auto kindAscii = [](const std::string& id) {
+        if (id == "reset") return "level";
+        if (id == "pa") return "bus";
+        if (id == "nmi") return "pulse";
+        return "clock";
+    };
+    out << "{\n  \"schema\": 1,\n  \"application\": \"VisualGDS\",\n  \"rules\": [";
+    for (size_t i = 0; i < rules.size(); ++i) {
+        const ScenarioRule& r = rules[i];
+        out << (i ? ",\n" : "\n");
+        out << "    {\"id\": \"" << r.id << "\", \"kind\": \"" << kindAscii(r.id) << "\", \"enabled\": "
+            << (r.enabled ? "true" : "false");
+        if (r.id != "clk") out << ", \"step\": " << r.step;
+        if (r.id == "nmi") out << ", \"duration\": " << r.duration;
+        if (r.id == "clk") out << ", \"period\": " << r.period;
+        if (r.id == "pa") out << ", \"value\": " << (r.value & 0xFF);
+        out << "}";
+    }
+    out << (rules.empty() ? "]\n" : "\n  ]\n");
+    out << "}\n";
+    if (!out) return false;
+    scenarioFile = path;
+    return true;
+}
+
+bool App::loadScenario(const std::filesystem::path& path, std::string& skippedNote) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    const std::string src = buffer.str();
+
+    const size_t rulesKey = src.find("\"rules\"");
+    if (rulesKey == std::string::npos) return false;
+    const size_t arrayOpen = stimFindValue(src, rulesKey, src.size(), "rules");
+    if (arrayOpen == std::string::npos || arrayOpen >= src.size() || src[arrayOpen] != '[') return false;
+    const size_t arrayClose = stimMatchBracket(src, arrayOpen, '[', ']');
+    if (arrayClose == std::string::npos) return false;
+
+    std::vector<ScenarioRule> loaded;
+    int unknown = 0;
+    size_t cursor = arrayOpen + 1;
+    while (cursor < arrayClose) {
+        const size_t objOpen = src.find('{', cursor);
+        if (objOpen == std::string::npos || objOpen > arrayClose) break;
+        const size_t objClose = stimMatchBracket(src, objOpen, '{', '}');
+        if (objClose == std::string::npos || objClose > arrayClose) break;
+        ScenarioRule parsed;
+        if (stimParseRule(src, objOpen, objClose + 1, parsed)) {
+            if (parsed.id == "clk" || parsed.id == "reset" || parsed.id == "pa" || parsed.id == "nmi") {
+                loaded.push_back(parsed);
+            } else {
+                ++unknown;
+            }
+        }
+        cursor = objClose + 1;
+    }
+
+    rules = std::move(loaded);
+    refreshScenarioDescriptions();
+    scenarioFile = path;
+    skippedNote = unknown > 0 ? std::to_string(unknown) : std::string();
+    return true;
 }
 
 void App::refreshScenarioDescriptions() {
@@ -1554,6 +1782,9 @@ bool App::startNetlistSimulation(std::string& error) {
     netSimActive = true;
     netSimConfigured = true;
     resetNetlistSimulation(true);
+    if (rules.empty() || scenarioActiveCount() == 0) {
+        showToast(tr("Модель воздействия пуста — добавьте правила или загрузите их из файла .stim"));
+    }
     return true;
 }
 

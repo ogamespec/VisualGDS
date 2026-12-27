@@ -40,8 +40,10 @@ struct CommandLine {
     bool noSnap = false;
     std::string dumpView;    // file receiving the effective canvas view
     std::string spicePath;   // SPICE netlist imported and bound after --gds
+    std::string stimPath;    // load a stimulus model (.stim) after startup
     std::string focusDevice; // select + zoom to a device: "M123" or "123"
     std::string focusNet;    // select + zoom to a net by its display name
+    int focusIssue = -1;     // select + zoom to an extraction issue by index (0-based)
     bool demo = false;
     bool simulate = false;
     int width = 1600;
@@ -71,6 +73,8 @@ CommandLine parseArgs(int argc, char** argv) {
         else if (arg == "--spice" && i + 1 < argc) options.spicePath = argv[++i];
         else if (arg == "--focus-device" && i + 1 < argc) options.focusDevice = argv[++i];
         else if (arg == "--focus-net" && i + 1 < argc) options.focusNet = argv[++i];
+        else if (arg == "--focus-issue" && i + 1 < argc) options.focusIssue = std::atoi(argv[++i]);
+        else if (arg == "--stim" && i + 1 < argc) options.stimPath = argv[++i];
         else if (arg == "--center" && i + 1 < argc) {
             const std::string value = argv[++i];
             const size_t comma = value.find(',');
@@ -283,6 +287,7 @@ int main(int argc, char** argv) {
         app.settings.layout = (int)app.layout;
     }
     app.modal = parseModal(options.modal);
+    const bool modalRequested = !options.modal.empty();
 
     ResourceCache resources;
     resources.renderer = renderer;
@@ -366,8 +371,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "focus-net: цепь «%s» не найдена\n", options.focusNet.c_str());
         }
     }
+    if (options.focusIssue >= 0 && app.gdsExtractionDone) {
+        const int index = options.focusIssue;
+        if (index < (int)app.gdsExtraction.issues.size()) {
+            app.gdsSelectedIssue = index;
+            app.gdsIssueFocusPending = true;
+            std::fprintf(stderr, "focus: issue %d\n", index);
+        } else {
+            std::fprintf(stderr, "focus-issue: index %d out of range (%d issues)\n", index,
+                         (int)app.gdsExtraction.issues.size());
+        }
+    }
     // Explicit element focus means the canvas, not the report window.
-    if ((!options.focusDevice.empty() || !options.focusNet.empty()) && app.modal == ModalKind::Netlist) {
+    if ((!options.focusDevice.empty() || !options.focusNet.empty() || options.focusIssue >= 0) &&
+        app.modal == ModalKind::Netlist) {
         app.modal = ModalKind::None;
     }
     if (options.simulate) {
@@ -382,6 +399,18 @@ int main(int argc, char** argv) {
             app.toast.clear();
         }
     }
+    if (!options.stimPath.empty()) {
+        std::string skipped;
+        if (app.loadScenario(options.stimPath, skipped)) {
+            std::fprintf(stderr, "stimulus: %s%s\n", options.stimPath.c_str(),
+                         skipped.empty() ? "" : (" (skipped " + skipped + " unknown rules)").c_str());
+        } else {
+            std::fprintf(stderr, "stimulus: не удалось загрузить %s\n", options.stimPath.c_str());
+        }
+    }
+    // An explicit --modal wins over modal changes made by loading/simulation,
+    // so headless runs (and agents) can open or close windows deterministically.
+    if (modalRequested) app.modal = parseModal(options.modal);
     if (app.project.mode == ProjectMode::Demo) {
         resources.loadScene((int)app.layout);
     }
