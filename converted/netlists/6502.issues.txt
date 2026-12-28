@@ -1,355 +1,221 @@
-VisualGDS — проблемные места извлечения нетлиста
-Исходный GDS: C:\Work\VisualGDS\converted\6502.gds
-Ячейка: TOP
-Сетка растра: 100.000 нм/пиксель; размер 4503×4913 px
-Слои: diffusion (1), pockets/well (2), poly (4), metal (5), vias (6)
+VisualGDS — netlist extraction issues
+Source GDS: C:\Work\VisualGDS\converted\6502.gds
+Cell: TOP
+Raster grid: 100.000 nm/px; size 4503×4913 px
+Layers: diffusion (1), pockets/well (2), poly (4), metal (5), vias (6)
 Исходные PNG по соглашению имён: *_diffusion.png → 1, *_pockets.png → 2, *_poly.png → 4, *_metal.png → 5, *_vias.png/*_vias_buried.png → 6.
-Транзисторы: 4576 (nMOS 4576, pMOS 0); цепи: 1691
-Ошибки: 0; предупреждения: 32; примечания: 7
+Transistors: 4576 (nMOS 4576, pMOS 0); nets: 1702
+Errors: 0; warnings: 17; notes: 7
 
-Координаты ниже — в GDS, мкм (bbox: x0..x1, y0..y1).
-Растровые координаты, px — пиксели сетки извлечения, а не исходного PNG.
-Для GDS из VisualGDSConvert с 1 px = 0.1 мкм: x_px = x_мкм × 10, строка PNG = H − y_мкм × 10.
-Для исправления: поправьте указанные области на исходных масках и заново
-сконвертируйте их в GDS (например, VisualGDSConvert).
+Coordinates below are in GDS um (bbox: x0..x1, y0..y1).
+Raster coordinates, px — pixels of the extraction grid, not the source PNG.
+For GDS from VisualGDSConvert with 1 px = 0.1 um: x_px = x_um × 10, PNG row = H − y_um × 10.
+To fix: correct the marked areas in the source masks and re-
+convert them back to GDS (e.g. with VisualGDSConvert).
 
-Крупнейшие цепи (для ручного назначения VDD/VSS/портов):
-  GND: терминалов 2524, затворов 20, taps 2
-  VDD: терминалов 1322, затворов 48, taps 0
-  N27: терминалов 14, затворов 2, taps 0
-  N30: терминалов 13, затворов 2, taps 0
-  N31: терминалов 13, затворов 2, taps 0
+Largest nets (for manual VDD/VSS/port assignment):
+  GND: terminals 2522, gates 20, taps 2
+  VDD: terminals 1290, gates 36, taps 0
+  N27: terminals 14, gates 2, taps 0
+  N30: terminals 13, gates 2, taps 0
+  N31: terminals 13, gates 2, taps 0
 
-ОШИБКА (0)
+ERROR (0)
     нет
 
-ПРЕДУПРЕЖДЕНИЕ (32)
+WARNING (17)
 [W1] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=268.400..268.500, y=467.400..468.100
-    Растр, px: x=2608..2608, y=319..325
-    Канал: 206
-    Устройство: 139
-    Цепь: 263
-
-[W2] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=229.200..229.400, y=455.800..456.000
-    Растр, px: x=2216..2217, y=440..441
-    Канал: 437
-    Устройство: 303
-    Цепь: 42
-
-[W3] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=310.600..310.800, y=455.600..455.800
-    Растр, px: x=3030..3031, y=442..443
-    Канал: 451
-    Устройство: 305
-    Цепь: 71
-
-[W4] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=279.800..279.900, y=455.600..455.700
-    Растр, px: x=2722..2722, y=443..443
-    Канал: 457
-    Устройство: 307
-    Цепь: 372
-
-[W5] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=385.100..386.900, y=364.300..365.600
     Растр, px: x=3775..3792, y=1344..1356
-    Канал: 1861
-    Устройство: 1495
+    Канал: 1865
+    Устройство: 1499
     Цепь: 2
 
-[W6] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=338.200..338.300, y=239.000..240.700
-    Растр, px: x=3306..3306, y=2593..2609
-    Канал: 3532
-    Устройство: 2523
-    Цепь: 390
-
-[W7] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W2] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=318.500..318.600, y=240.400..240.600
     Растр, px: x=3109..3109, y=2594..2595
-    Канал: 3535
-    Устройство: 2526
-    Цепь: 330
-
-[W8] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=219.300..219.400, y=239.600..239.700
-    Растр, px: x=2117..2117, y=2603..2603
-    Канал: 3576
-    Устройство: 2555
+    Канал: 3538
+    Устройство: 2529
     Цепь: 331
 
-[W9] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W3] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
+    GDS bbox, мкм: x=219.300..219.400, y=239.600..239.700
+    Растр, px: x=2117..2117, y=2603..2603
+    Канал: 3579
+    Устройство: 2558
+    Цепь: 332
+
+[W4] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.600..420.300, y=160.600..161.800
     Растр, px: x=4120..4126, y=3382..3393
-    Канал: 4585
-    Устройство: 3315
+    Канал: 4587
+    Устройство: 3317
     Цепь: 31
 
-[W10] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=222.300..222.500, y=140.900..142.200
-    Растр, px: x=2147..2148, y=3578..3590
-    Канал: 4855
-    Устройство: 3514
-    Цепь: 243
-
-[W11] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W5] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.500..420.200, y=108.800..110.200
     Растр, px: x=4119..4125, y=3898..3911
-    Канал: 5287
-    Устройство: 3830
+    Канал: 5288
+    Устройство: 3831
     Цепь: 30
 
-[W12] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W6] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=420.400..449.800, y=86.700..87.700
     Растр, px: x=4128..4421, y=4123..4132
-    Канал: 5588
-    Устройство: 4060
-    Цепь: 1
-
-[W13] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=399.100..419.100, y=86.800..87.600
-    Растр, px: x=3915..4114, y=4124..4131
     Канал: 5589
     Устройство: 4061
     Цепь: 1
 
-[W14] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W7] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
+    GDS bbox, мкм: x=399.100..419.100, y=86.800..87.600
+    Растр, px: x=3915..4114, y=4124..4131
+    Канал: 5590
+    Устройство: 4062
+    Цепь: 1
+
+[W8] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=420.500..433.100, y=80.700..84.800
     Растр, px: x=4129..4254, y=4152..4192
-    Канал: 5627
-    Устройство: 4085
+    Канал: 5628
+    Устройство: 4086
     Цепь: 1
 
-[W15] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W9] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.400..420.200, y=81.900..83.400
     Растр, px: x=4118..4125, y=4166..4180
-    Канал: 5644
-    Устройство: 4095
+    Канал: 5645
+    Устройство: 4096
     Цепь: 1
 
-[W16] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
-    GDS bbox, мкм: x=163.700..163.900, y=79.500..79.600
-    Растр, px: x=1561..1562, y=4204..4204
-    Канал: 5687
-    Устройство: 4129
-    Цепь: 2
-
-[W17] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W10] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=420.500..433.100, y=74.600..78.600
     Растр, px: x=4129..4254, y=4214..4253
     Канал: 5706
     Устройство: 4146
     Цепь: 1
 
-[W18] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W11] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.400..420.200, y=75.800..77.300
     Растр, px: x=4118..4125, y=4227..4241
     Канал: 5723
     Устройство: 4158
     Цепь: 1
 
-[W19] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W12] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.400..433.200, y=68.800..72.800
     Растр, px: x=4118..4255, y=4272..4311
     Канал: 5797
     Устройство: 4211
     Цепь: 1
 
-[W20] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W13] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=419.400..420.100, y=56.800..58.000
     Растр, px: x=4118..4124, y=4420..4431
     Канал: 5978
     Устройство: 4334
     Цепь: 27
 
-[W21] device_source_drain_tied
-    Исток и сток транзистора оказались в одной цепи (замыкание).
-    Подсказка: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
-    Слои: metal (5) / vias (6)
+[W14] device_source_drain_tied
+    Transistor source and drain ended up on the same net (short).
+    Hint: Если это не намеренный MOS-конденсатор, проверьте metal/vias, соединяющие обе стороны канала.
+    Layers: metal (5) / vias (6)
     GDS bbox, мкм: x=361.400..361.500, y=43.000..44.200
     Растр, px: x=3538..3538, y=4558..4569
     Канал: 6165
     Устройство: 4461
     Цепь: 262
 
-[W22] isolated_nets
-    Изолированных проводящих компонент без транзисторов: 3.
-    Подсказка: Это могут быть dummy-fill, шины питания или незавершённые соединения; проверьте нетлист.
+[W15] isolated_nets
+    Isolated conductive components without transistors: 3.
+    Hint: Это могут быть dummy-fill, шины питания или незавершённые соединения; проверьте нетлист.
 
-[W23] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=83.500..84.200, y=390.600..391.300
-    Растр, px: x=759..765, y=1087..1093
-    Via: 1835
-
-[W24] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=369.600..370.300, y=390.300..391.000
-    Растр, px: x=3620..3626, y=1090..1096
-    Via: 1896
-
-[W25] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=359.800..360.500, y=390.200..390.900
-    Растр, px: x=3522..3528, y=1091..1097
-    Via: 1918
-
-[W26] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
+[W16] via_channel_overlap
+    A metal via partially overlaps a diffusion/poly channel.
+    Hint: Check whether this contact should be a buried contact.
+    Layers: vias (6)
     GDS bbox, мкм: x=193.600..194.400, y=319.300..320.000
     Растр, px: x=1860..1867, y=1800..1806
     Via: 3145
 
-[W27] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=85.000..85.900, y=214.200..215.100
-    Растр, px: x=774..782, y=2849..2857
-    Via: 4833
+[W17] via_channel_overlap
+    A metal via partially overlaps a diffusion/poly channel.
+    Hint: Check whether this contact should be a buried contact.
+    Layers: vias (6)
+    GDS bbox, мкм: x=291.000..291.700, y=147.100..147.900
+    Растр, px: x=2834..2840, y=3521..3528
+    Via: 6053
 
-[W28] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=363.700..364.700, y=161.500..162.400
-    Растр, px: x=3561..3570, y=3376..3384
-    Via: 5800
-
-[W29] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=411.000..412.000, y=114.900..115.800
-    Растр, px: x=4034..4043, y=3842..3850
-    Via: 6635
-
-[W30] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=82.900..83.700, y=104.200..105.000
-    Растр, px: x=753..760, y=3950..3957
-    Via: 6836
-
-[W31] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=363.500..364.500, y=61.900..62.900
-    Растр, px: x=3559..3568, y=4371..4380
-    Via: 7614
-
-[W32] via_channel_overlap
-    Metal-via частично пересекает канал diffusion/poly.
-    Подсказка: Проверьте, не должен ли этот контакт быть buried-контактом.
-    Слои: vias (6)
-    GDS bbox, мкм: x=398.300..399.300, y=49.600..50.600
-    Растр, px: x=3907..3916, y=4494..4503
-    Via: 7845
-
-ПРИМЕЧАНИЕ (7)
+NOTE (7)
 [I1] buried_contacts
     Распознано buried-контактов: 1732 (затронуто каналов: 1728). Они трактуются как соединение poly-diffusion, а не как транзисторы.
-    Подсказка: Если логика схемы требует наоборот, проверьте слой vias и геометрию канала.
+    Hint: If the circuit logic implies the opposite, check the vias layer and channel geometry.
 
 [I2] depletion_candidates
-    Кандидатов в depletion-транзисторы: 1094.
-    Подсказка: Тип транзистора по геометрии не определяется; проверьте слой имплантации.
+    Depletion transistor candidates: 1092.
+    Hint: The transistor type is not derived from geometry; check the implant layer.
 
 [I3] depletion_pullups
-    Depletion-подтяжек: 84 — каналы у конца диффузии, где затвор связан со стоком через buried-контакт. Исток на области diffusion, сток на сети затвора; работают как резисторы подтяжки.
-    Подсказка: Записаны как gate-tied устройства (NMOS_DEP в SPICE).
+    Depletion-подтяжек: 75 — каналы у конца диффузии, где затвор связан со стоком через buried-контакт. Исток на области diffusion, сток на сети затвора; работают как резисторы подтяжки.
+    Hint: Recorded as gate-tied devices (NMOS_DEP in SPICE).
 
 [I4] diffusion_taps
     Контактов только к diffusion: 4. Они считаются substrate/well-ties и не подключаются к цепи.
-    Подсказка: Проверьте, не отсутствуют ли metal/poly на этих контактах.
+    Hint: Check whether metal/poly is missing on these contacts.
 
 [I5] gate_tied_devices
-    Транзисторов с затвором, соединённым с истоком или стоком: 1094. Они помечены в нетлисте как depletionCandidate и могут быть обеднёнными нагрузками или MOS-конденсаторами.
-    Подсказка: Для точного моделирования нужен слой имплантации/порогов.
+    Транзисторов с затвором, соединённым с истоком или стоком: 1092. Они помечены в нетлисте как depletionCandidate и могут быть обеднёнными нагрузками или MOS-конденсаторами.
+    Hint: Accurate modeling requires an implant/threshold layer.
 
 [I6] metal_contacts
-    Metal-контактов: 7071.
+    Metal contacts: 7071.
 
 [I7] power_nets
-    Цепей питания: 2 (VDD: 1, GND: 1); транзисторов с истоком на шине: 3758. Источник ориентирован на сторону питания.
-    Подсказка: Имена назначены по datatype 1/2 (рельсы metal) и цвету виасов (красный = VDD, зелёный = GND).
+    Цепей питания: 2 (VDD: 1, GND: 1); транзисторов с истоком на шине: 3763. Источник ориентирован на сторону питания.
+    Hint: Имена назначены по datatype 1/2 (рельсы metal) и цвету виасов (красный = VDD, зелёный = GND).
 
 Допущения извлечения:
-  - Шаг растра при извлечении: 100.000000 нм/пиксель.
-  - Слой pockets отсутствует; все транзисторы считаются nMOS.
-  - Bulk nMOS подключён к внешнему узлу VSS, bulk pMOS — к VDD.
+  - Extraction raster step: 100 nm/px.
+  - The pockets layer is missing; all transistors are treated as nMOS.
+  - Bulk nMOS is tied to the external VSS node, bulk pMOS to VDD.
   - Тип обогащённый/обеднённый по геометрии не определяется: устройства с затвором, соединённым с истоком/стоком, помечены флагом depletionCandidate.
   - Семантика питания: datatype 1 = VDD, datatype 2 = GND на слоях metal и via (красные виасы = VDD, зелёные = GND). Диффузия под шиной/виасом питания становится истоком (Source) транзистора.
   - Каналы, полностью перекрытые buried-контактом, считаются контактом poly-diffusion, а не транзисторами.
